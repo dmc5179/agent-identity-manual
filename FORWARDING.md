@@ -89,7 +89,7 @@ in `vars.env`:
 |---|---|---|---|
 | `LOG_FWD_OGX` | the `ogx` container in `${OGX_NAMESPACE}` | OTLP to `LOG_RECEIVER_OTLP_URL`, for example `https://otlp.team-b.example.com:4318/v1/logs` (Technology Preview) | `trace_id=<32 hex>` inside the message text |
 | `LOG_FWD_AGENTS` | every container in `${AGENT_NAMESPACE}` except `ogx` (the two namespaces may be the same) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `trace_id` in the message, for Python agents that set `OTEL_PYTHON_LOG_CORRELATION=true` |
-| `LOG_FWD_GATEWAYS` | the RHCL gateway pods in `openshift-ingress` (Envoy access logs) and the MCP gateway pods in `mcp-gateway` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `x-request-id` |
+| `LOG_FWD_GATEWAYS` | the Gateway API gateway pods in `openshift-ingress` whose names match `LOG_GATEWAY_POD_REGEX` (Envoy access logs, on by default; the router is left out) and the MCP gateway pods in `mcp-gateway` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `x-request-id` |
 | `LOG_FWD_KUADRANT` | the Authorino and Limitador pods in `kuadrant-system` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | no request ID; join by pod and time |
 
 Team A:

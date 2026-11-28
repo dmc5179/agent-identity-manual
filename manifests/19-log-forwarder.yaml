@@ -145,10 +145,16 @@ spec:
   filters:
     - name: ingress-gateways-only
       type: drop                             # Configure 8.3.1: dropped when any test matches
-      drop:
+      drop:                                  # test arrays are ORed; a record matching either is dropped
         - test:
             - field: .kubernetes.namespace_name
-              notMatches: "^openshift-ingress$"   # keep openshift-ingress, drop the rest of openshift-*/kube-*
+              notMatches: "^openshift-ingress$"   # drop the rest of openshift-*/kube-*/default
+        - test:
+            # The infrastructure input has no pod selector, and a test on a label the router lacks
+            # evaluates False (8.3.1), so select by pod name: gateway pods are named after their
+            # Gateway. This drops the router, istiod and other openshift-ingress pods.
+            - field: .kubernetes.pod_name
+              notMatches: "${LOG_GATEWAY_POD_REGEX}"
   # @endif
   pipelines:
     # @if LOG_FWD_OGX
