@@ -61,6 +61,10 @@ spec:
         # (BEGIN, SELECT, COMMIT) from its metadata store, which bury the agent and model spans.
         - name: OTEL_PYTHON_DISABLED_INSTRUMENTATIONS
           value: asyncpg,sqlalchemy
+        # Puts trace_id=<32 hex> span_id=<16 hex> into every OGX log line (the 3.5.2 image ships
+        # opentelemetry-instrumentation-logging 0.65b0) so the log receiver can join lines to traces.
+        - name: OTEL_PYTHON_LOG_CORRELATION
+          value: "true"
         # PostgreSQL metadata store (required). Create the Secret first:
         #   scripts/ogx-database.sh secret < secrets/ogx-db.env   (rhoai-mass-aws)
         # which applies Secret ogx-postgres (key password) from the credentials file

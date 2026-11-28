@@ -1,0 +1,39 @@
+# Step 18 (OPTIONAL, apply before 19): the Red Hat OpenShift Logging Operator, for its log
+# collector. Forward only: there is no LokiStack and no log store here — installing the operator
+# "deploys the log collector but does not configure log storage or forwarding", and a
+# ClusterLogForwarder to an external system is the alternative to a LokiStack (Install, ch. 4).
+# Docs: Red Hat OpenShift Logging 6.6 Install 3.3 (openshift-logging Namespace), 4.1 (OperatorGroup
+#   and Subscription on channel stable-6.6).
+#   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/install/index
+# Not yet applied on our lab.
+# Notes:
+#   - This file is separate from 19-log-forwarder.yaml because the ClusterLogForwarder CRD only
+#     exists once this operator is installed.
+#   - Disconnected clusters: source is your mirrored redhat-operators catalog, not the internet.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-logging
+  labels:
+    openshift.io/cluster-monitoring: "true"   # Install 3.3
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: cluster-logging
+  namespace: openshift-logging
+spec:
+  upgradeStrategy: Default                    # Install 4.1
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: cluster-logging
+  namespace: openshift-logging
+spec:
+  channel: stable-6.6                         # 6.6.2
+  installPlanApproval: Automatic
+  name: cluster-logging
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace

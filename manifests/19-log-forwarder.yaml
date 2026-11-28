@@ -1,0 +1,189 @@
+# Step 19 (OPTIONAL, apply after 18): forward the agent logs to another team's receivers, through
+# one ClusterLogForwarder (Logging 6 API, observability.openshift.io/v1). Four sources, each behind
+# a LOG_FWD_* flag in vars.env, which render.sh turns into the @if blocks below:
+#   LOG_FWD_OGX       the "ogx" container in ${OGX_NAMESPACE} -> OTLP output (Technology Preview).
+#                     OGX log lines carry trace_id/span_id in the message text (10-ogx.yaml sets
+#                     OTEL_PYTHON_LOG_CORRELATION); neither the HTTP (ViaQ) nor the OTLP log output
+#                     has a structured trace field, so the receiver extracts them from the text:
+#                     trace_id=([0-9a-f]{32}) span_id=([0-9a-f]{16})
+#   LOG_FWD_AGENTS    every other container in ${AGENT_NAMESPACE} ("ogx" is excluded, because
+#                     OGX_NAMESPACE may equal AGENT_NAMESPACE) -> HTTP output
+#   LOG_FWD_GATEWAYS  the RHCL gateway pods in openshift-ingress (Envoy access logs; join them to
+#                     traces by x-request-id) and the MCP gateway pods in mcp-gateway -> HTTP output
+#   LOG_FWD_KUADRANT  the Authorino and Limitador pods in kuadrant-system -> HTTP output
+# The flags are independent. With all four false, render.sh drops the ClusterLogForwarder (an empty
+# pipelines list does not validate) and leaves only the service account and its binding.
+# Docs: Red Hat OpenShift Logging 6.6 Configure 5.3 (collect-*-logs roles; openshift-* is the
+#   infrastructure log type), 6.1 (grant collector permissions, binding before the CR or the
+#   operator deletes the collector), 6.2 (create the forwarder; status conditions), 7.1-7.2 (input
+#   types; include/exclude by namespace and container), 8.3.1 (drop filter), 9.1 (output types);
+#   Integrate 1.4 (OTLP output), 2.1-2.2 (HTTP output, JSON POSTs);
+#   Reference 1.1 (data model and fields), 3.2 (OpenTelemetry semantic conventions).
+#   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/configure/index
+#   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/integrate/index
+#   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/reference/index
+# Not yet applied on our lab.
+# Notes:
+#   - OTLP output is Technology Preview: the annotation on the forwarder metadata is required for
+#     it to validate (Integrate 1.4; KCS 7134662).
+#   - The RHCL gateways need an infrastructure input: the application input "excludes logs from
+#     infrastructure namespaces" and openshift-ingress is one (Configure 7.1). The infrastructure
+#     input has no pod or label selection (Configure 7.1: sources only), and a drop-filter condition
+#     on a missing field is false with no "exists" test (Configure 8.3.1), so "keep only pods
+#     labeled gateway.networking.k8s.io/gateway-name" cannot be expressed. The ingress-gateways
+#     pipeline therefore forwards every container in openshift-ingress (the OpenShift router
+#     included) and drops the rest of the cluster; narrow on the receiver side.
+#   - The mcp-gateway pods get their own pipeline because a shared drop filter would drop all of
+#     their records (they are not in openshift-ingress).
+#   - The collect-infrastructure-logs binding sits in the LOG_FWD_GATEWAYS block, next to the input
+#     that needs it: the binding must exist before the input type is added, or the operator removes
+#     the collector DaemonSet (Configure 6.1).
+#   - The http output is always defined when the forwarder is; a flag combination can leave it
+#     unused, which is valid. Add authentication or tls from Integrate 2.1 when team B needs them.
+#   - After applying, check the Authorized and Valid conditions (Configure 6.2.3):
+#       oc get clusterlogforwarder agent-logs -n openshift-logging -o jsonpath='{.status.conditions}'
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: log-collector
+  namespace: openshift-logging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: log-collector-application-logs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: collect-application-logs
+subjects:
+  - kind: ServiceAccount
+    name: log-collector
+    namespace: openshift-logging
+---
+# @if LOG_FWD_GATEWAYS
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: log-collector-infrastructure-logs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: collect-infrastructure-logs
+subjects:
+  - kind: ServiceAccount
+    name: log-collector
+    namespace: openshift-logging
+# @endif
+# @if LOG_FWD_OGX|LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_KUADRANT
+---
+apiVersion: observability.openshift.io/v1
+kind: ClusterLogForwarder
+metadata:
+  name: agent-logs
+  namespace: openshift-logging
+  # @if LOG_FWD_OGX
+  annotations:
+    observability.openshift.io/tech-preview-otlp-output: "enabled"   # Integrate 1.4, Technology Preview
+# @endif
+spec:
+  serviceAccount:
+    name: log-collector
+  inputs:
+    # @if LOG_FWD_OGX
+    - name: ogx
+      type: application
+      application:
+        includes:
+          - namespace: ${OGX_NAMESPACE}
+            container: ogx                  # only the OGX server container (Configure 7.2)
+    # @endif
+    # @if LOG_FWD_AGENTS
+    - name: agents
+      type: application
+      application:
+        includes:
+          - namespace: ${AGENT_NAMESPACE}
+        excludes:
+          - namespace: ${AGENT_NAMESPACE}
+            container: ogx                  # excludes beat includes (Configure 7.2); OGX has its own input
+    # @endif
+    # @if LOG_FWD_GATEWAYS
+    - name: ingress-gateways                # openshift-* is infrastructure, not application (Configure 5.3, 7.1)
+      type: infrastructure
+      infrastructure:
+        sources:
+          - container                       # container logs only, not node journals
+    - name: mcp-gateway                      # mcp-gateway is a plain application namespace
+      type: application
+      application:
+        includes:
+          - namespace: mcp-gateway
+    # @endif
+    # @if LOG_FWD_KUADRANT
+    - name: kuadrant
+      type: application
+      application:
+        includes:
+          - namespace: kuadrant-system       # Authorino and Limitador both run here
+  # @endif
+  outputs:
+    # @if LOG_FWD_OGX
+    - name: otlp-team-b                      # OTLP output (Technology Preview; Integrate 1.4)
+      type: otlp
+      otlp:
+        url: ${LOG_RECEIVER_OTLP_URL}        # full OTLP/HTTP logs URL, e.g. https://otlp.team-b.example.com:4318/v1/logs
+    # @endif
+    # @if LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_KUADRANT
+    - name: http-team-b                      # HTTP output, GA; JSON POSTs (Integrate 2.1-2.2)
+      type: http
+      http:
+        url: ${LOG_RECEIVER_HTTP_URL}
+  # @endif
+  # @if LOG_FWD_GATEWAYS
+  filters:
+    - name: ingress-gateways-only
+      type: drop                             # Configure 8.3.1: dropped when any test matches
+      drop:
+        - test:
+            - field: .kubernetes.namespace_name
+              notMatches: "^openshift-ingress$"   # keep openshift-ingress, drop the rest of openshift-*/kube-*
+  # @endif
+  pipelines:
+    # @if LOG_FWD_OGX
+    - name: ogx-otlp
+      inputRefs:
+        - ogx
+      outputRefs:
+        - otlp-team-b
+    # @endif
+    # @if LOG_FWD_AGENTS
+    - name: agents-http
+      inputRefs:
+        - agents
+      outputRefs:
+        - http-team-b
+    # @endif
+    # @if LOG_FWD_GATEWAYS
+    - name: ingress-gateways-http            # own pipeline: the drop filter must not see mcp-gateway records
+      inputRefs:
+        - ingress-gateways
+      filterRefs:
+        - ingress-gateways-only
+      outputRefs:
+        - http-team-b
+    - name: mcp-gateway-http
+      inputRefs:
+        - mcp-gateway
+      outputRefs:
+        - http-team-b
+    # @endif
+    # @if LOG_FWD_KUADRANT
+    - name: kuadrant-http
+      inputRefs:
+        - kuadrant
+      outputRefs:
+        - http-team-b
+# @endif
+# @endif

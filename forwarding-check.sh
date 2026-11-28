@@ -19,16 +19,24 @@
 #      statefulset data-science-collector-collector, with the otelcol.component.id values seen
 #      (no full log dump). A PermissionDenied for the Tempo exporter gets the
 #      manifests/07-observability.yaml hint (RHAI-110509 workaround, RHAI-136625).
-#   5. What team B receives: the "Find fields by what you want to see" table, extracted from
+#   5. Log forwarder: the optional ClusterLogForwarder agent-logs in openshift-logging
+#      (QUICKSTART steps 18-19): its Ready condition and message, each pipeline with its
+#      inputRefs and outputRefs, each output's name, type and URL (header values and secrets are
+#      never printed), each application input's includes/excludes namespaces and containers, the
+#      collector pods in openshift-logging (ready/total), and which LOG_FWD_* flags are on (the
+#      inputs named ogx, agents, gateways, kuadrant). Not set up is fine and does not change the
+#      exit code; set up but not Ready exits 1.
+#   6. What team B receives: the "Find fields by what you want to see" table, extracted from
 #      TRACE-FIELDS.md next to this script, so the output and the doc never diverge.
 #
-# Exit code: 0 when traces are on and no export errors were found; 1 when traces are off or
-# export errors were found; 2 on bad options. Read-only; needs oc on PATH and a cluster login.
+# Exit code: 0 when traces are on, no export errors were found and the log forwarder (if any) is
+# Ready; 1 when traces are off, export errors were found, or the log forwarder exists but is not
+# Ready; 2 on bad options. Read-only; needs oc on PATH and a cluster login.
 set -euo pipefail
 cd "$(dirname "$0")" || exit 1
 SELF="$(basename "$0")"
 
-usage() { sed -n '2,26p' "$SELF"; }
+usage() { sed -n '2,34p' "$SELF"; }
 
 NS_MON="redhat-ods-monitoring"
 SINCE="15m"
@@ -204,7 +212,141 @@ elif [ -n "$pods" ]; then
   echo "    no export errors in the last $SINCE"
 fi
 
-# ---- 5. What team B receives ------------------------------------------------------------
+# ---- 5. Log forwarder --------------------------------------------------------------------
+echo ""
+echo "Log forwarder"
+# The optional ClusterLogForwarder agent-logs (manifests/18-logging-operator.yaml plus
+# manifests/19-log-forwarder.yaml; QUICKSTART steps 18-19). Not set up is fine and does not
+# change the exit code; set up but not Ready does. Header values and secrets are never printed.
+FWD_PY="$(cat <<'PYEOF'
+import json
+import os
+import sys
+
+# The four inputs map back to the vars.env flags by name (see manifests/19-log-forwarder.yaml).
+FLAG_BY_INPUT = {
+    "ogx": "LOG_FWD_OGX",
+    "agents": "LOG_FWD_AGENTS",
+    "ingress-gateways": "LOG_FWD_GATEWAYS",
+    "mcp-gateway": "LOG_FWD_GATEWAYS",
+    "kuadrant": "LOG_FWD_KUADRANT",
+}
+
+d = json.load(sys.stdin)
+
+ready_cond = {}
+for c in (d.get("status") or {}).get("conditions") or []:
+    if c.get("type") == "Ready":
+        ready_cond = c
+        break
+ready = (ready_cond.get("status") or "").strip()
+print("    Ready: %s" % (ready if ready else "(no Ready condition yet)"))
+print("    message: %s" % (ready_cond.get("message") or "(no message)"))
+print("FWD_READY %s" % (ready if ready else "False"))
+
+spec = d.get("spec") or {}
+
+for p in spec.get("pipelines") or []:
+    ins = ", ".join(p.get("inputRefs") or []) or "(none)"
+    outs = ", ".join(p.get("outputRefs") or []) or "(none)"
+    print("    pipeline %s: inputRefs [%s] outputRefs [%s]" % (p.get("name") or "?", ins, outs))
+
+for o in spec.get("outputs") or []:
+    cfg = o.get(o.get("type") or "") or {}
+    notes = []
+    headers = cfg.get("headers") or {}
+    if headers:
+        # Header values may carry tokens: print the names only, never the values.
+        notes.append("headers set: %s - names only" % ", ".join(sorted(headers)))
+    sec_names = sorted({s.get("name") for s in (o.get("secrets") or []) if s.get("name")})
+    if sec_names:
+        notes.append("secrets referenced: %s - names only" % ", ".join(sec_names))
+    suffix = (" (%s)" % "; ".join(notes)) if notes else ""
+    print("    output %s: type=%s url=%s%s"
+          % (o.get("name") or "?", o.get("type") or "?", cfg.get("url") or "(no url)", suffix))
+
+def entry_str(entry, label):
+    bits = []
+    if entry.get("namespace") is not None:
+        bits.append("namespace=%s" % entry["namespace"])
+    if entry.get("container") is not None:
+        bits.append("container=%s" % entry["container"])
+    if not bits:
+        bits.append(json.dumps(entry, sort_keys=True))
+    return "%s %s" % (label, " ".join(bits))
+
+defined = []
+for i in spec.get("inputs") or []:
+    name = i.get("name") or "?"
+    itype = i.get("type") or "application"
+    if itype == "application":
+        app = i.get("application") or {}
+        parts = [entry_str(e, "include") for e in app.get("includes") or []]
+        parts += [entry_str(e, "exclude") for e in app.get("excludes") or []]
+        if parts:
+            print("    input %s (application): %s" % (name, "; ".join(parts)))
+        else:
+            print("    input %s (application): all namespaces and containers" % name)
+    else:
+        print("    input %s (type %s)" % (name, itype))
+    defined.append(name)
+
+# The logging collector is a DaemonSet in openshift-logging; its pods are collector-xxxxx.
+pods_total = 0
+pods_ready = 0
+try:
+    with open(os.environ["FWD_PODS_FILE"], encoding="utf-8") as f:
+        pod_items = json.load(f).get("items") or []
+except Exception:
+    pod_items = []
+for p in pod_items:
+    # Logging 6 names the collector DaemonSet, and so its pods, after the ClusterLogForwarder.
+    if not (((p.get("metadata") or {}).get("name")) or "").startswith("agent-logs-"):
+        continue
+    pods_total += 1
+    for c in (p.get("status") or {}).get("conditions") or []:
+        if c.get("type") == "Ready" and c.get("status") == "True":
+            pods_ready += 1
+            break
+print("    collector pods in openshift-logging: %d/%d ready" % (pods_ready, pods_total))
+print("FWD_PODS %d %d" % (pods_ready, pods_total))
+
+flags_on = [n for n in defined if n in FLAG_BY_INPUT]
+if flags_on:
+    for n in flags_on:
+        print("    %s: on (input %s)" % (FLAG_BY_INPUT[n], n))
+else:
+    print("    (no inputs named ogx, agents, ingress-gateways, mcp-gateway, kuadrant; LOG_FWD_* flags cannot be mapped)")
+PYEOF
+)"
+if ! oc get customresourcedefinitions.apiextensions.k8s.io \
+      clusterlogforwarders.observability.openshift.io >/dev/null 2>&1; then
+  echo "    log forwarding is not set up (optional; QUICKSTART steps 18-19)"
+else
+  fwd_json="$(oc get clusterlogforwarders.observability.openshift.io agent-logs \
+    -n openshift-logging -o json 2>/dev/null || true)"
+  if [ -z "$fwd_json" ]; then
+    echo "    log forwarding is not set up (optional; QUICKSTART steps 18-19)"
+  else
+    fwd_pods_file="$(mktemp "${TMPDIR:-/tmp}/forwarding-check-pods.XXXXXX")"
+    trap 'rm -f "$keys_file" "$fwd_pods_file"' EXIT
+    oc get pods -n openshift-logging -o json > "$fwd_pods_file" 2>/dev/null || true
+    fwd_out="$(printf '%s\n' "$fwd_json" \
+      | FWD_PODS_FILE="$fwd_pods_file" python3 -c "$FWD_PY")"
+    fwd_ready="$(sed -n 's/^FWD_READY //p' <<<"$fwd_out")"
+    fwd_pods="$(sed -n 's/^FWD_PODS //p' <<<"$fwd_out")"   # "<ready> <total>"
+    printf '%s\n' "$fwd_out" | sed -e '/^FWD_READY /d' -e '/^FWD_PODS /d'
+    if [ "$fwd_ready" != "True" ]; then
+      warn "ClusterLogForwarder agent-logs is not Ready (see the condition above)"
+      ERRORS=1
+    fi
+    if [ "${fwd_pods##* }" = "0" ]; then
+      warn "no collector pods found in openshift-logging"
+    fi
+  fi
+fi
+
+# ---- 6. What team B receives ------------------------------------------------------------
 echo ""
 echo "What team B receives"
 # Extracted from TRACE-FIELDS.md next to this script, so the output can never drift from the doc.

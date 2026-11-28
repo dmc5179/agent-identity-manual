@@ -19,7 +19,9 @@ errors, ending with the field table from [TRACE-FIELDS.md](TRACE-FIELDS.md); see
 the traces on the wire, for a team building alerts or dashboards on them. [TRACE-FIELDS.md](TRACE-FIELDS.md)
 is the short field reference for a team receiving the traces into their own logging or observability
 system. [FORWARDING.md](FORWARDING.md) tells the sending and receiving teams how to configure
-each side to forward those traces, and which fields arrive.
+each side to forward those traces, and which fields arrive. It also covers the optional log-line
+forwarding (Red Hat OpenShift Logging 6.6, files 18–19): which containers each `LOG_FWD_*` flag
+sends, which output each uses, and how team B joins a log line to its trace.
 
 Not perfect, a starting point. Each file says what it does, links the Red Hat doc, and lists the known
 issues that affect it.
@@ -61,6 +63,8 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 15 | `manifests/15-nemo-mcp-guardrails.yaml` (optional) | 14; the TrustyAI component Managed in the DataScienceCluster | no |
 | 16 | `manifests/16-console-dashboards.yaml` (optional) | 9 (COO), RHOAI MaaS | no |
 | 17 | `manifests/17-playground-mcp.yaml` (optional) | 14 (MCP gateway); a tool-calling model and a playground in one project | no |
+| 18 | `manifests/18-logging-operator.yaml` (optional) | – (the step installs the Red Hat OpenShift Logging 6.6 operator; no LokiStack) | no |
+| 19 | `manifests/19-log-forwarder.yaml` (optional) | 18 Ready; the `LOG_FWD_*` flags and `LOG_RECEIVER_*` URLs in `vars.env` | no |
 
 ZTWIM first, then SPIRE, as SPIRE reads the trust domain and cluster name from the ZTWIM resource.
 If you plan to use SPIRE as the Service Mesh CA (13), set `CREATE_ONLY_MODE=true` on the ZTWIM
@@ -93,6 +97,7 @@ files: each file gives the `oc create secret` command.
 | 06, 10, 11 | Server-side dry-run on the lab (RHOAI 3.5.2, RHCL 1.5.0) |
 | 07, 08, 09 | 07 applied on our lab 2026-11-28 (RHOAI 3.5.2): the DSCInitialization patch deployed OpenShift AI's collector and Tempo; with the RHAI-110509 workaround a span sent to data-science-collector was readable through the Tempo gateway. 08, 09 applied 2026-11-24 (OTel 0.158, COO 1.5.5): a trace showed user -> agent A -> agent B with both SPIFFE IDs and the user carried in baggage |
 | 13 | From the Red Hat docs only; Service Mesh is not on our lab |
+| 18, 19 | From the Red Hat OpenShift Logging 6.6 docs only; not yet applied on our lab |
 | `demo-trace.sh` MCP step | Run on the lab 2026-11-25 with and without `--mcp-tool`: the last agent's `tools/call` through the Connectivity Link 1.5 MCP gateway to the MCP server for Red Hat OpenShift, authenticated as the agent's service account; the server applied the agent's own RBAC |
 | `demo-run.sh` | Verified offline: `bash -n`, `shellcheck` with 0 warnings, `--help`, and the step flow (full run, `--dry-run`, `--skip-ogx`, `--step 3`, a failing step) against stub helpers. Not yet run against the lab |
 | `show-identity.sh` | Verified offline: `bash -n`, `shellcheck` with 0 warnings, and the inline Python against a fake JWT (claims, remaining lifetime, no token or signature printed) and a stub `oc` (default target from `demo.env`, `--help`, a failed login). The SPIFFE ID fallback path is exercised; a live py-spiffe fetch is not (needs a cluster) |

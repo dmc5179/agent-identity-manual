@@ -49,7 +49,7 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 | Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 12, 15, 17 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
 | OpenShift Service Mesh 3 (only for the optional mesh step) | 13 | the CSV shows Succeeded: `oc get csv -A \| grep ossm` |
 
-### Steps 0–20: apply in this order (step N applies file NN)
+### Steps 0–22: apply in this order (step N applies file NN)
 
 0. **Keycloak realm** ([GUIDE 0](GUIDE.md#0-prepare-15-min)) — creates the realm's clients, groups and token mappers that every later step trusts.
    Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`. Import `realm-filled.json` in Keycloak: Realm settings → Action → Partial import (or `kcadm`).
@@ -105,11 +105,21 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 17. **Playground (optional)** ([GUIDE 8](GUIDE.md#playground-one-question-two-users)) — registers the MCP gateway in the gen AI playground and gives the second demo user edit on the playground's project.
     Command: the ConfigMap commands from the file header first, then `./render.sh manifests/17-playground-mcp.yaml --check && ./render.sh manifests/17-playground-mcp.yaml --apply`
     Check: `oc get rolebinding playground-second-user-edit -n <playground-namespace>` finds the `edit` binding.
-18. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
+18. **Logging operator (optional)** — installs Red Hat OpenShift Logging 6.6 in `openshift-logging` (forward only; no
+    LokiStack); nothing is sent until step 19.
+    Command: `./render.sh manifests/18-logging-operator.yaml --check && ./render.sh manifests/18-logging-operator.yaml --apply`
+    Check: `oc get csv -n openshift-logging` shows the `cluster-logging` CSV Succeeded.
+19. **Log forwarding (optional)** ([FORWARDING](FORWARDING.md#log-lines-optional)) — sends the selected containers' log
+    lines to team B; set the `LOG_FWD_*` flags and the `LOG_RECEIVER_OTLP_URL` and `LOG_RECEIVER_HTTP_URL` URLs in
+    `vars.env` first.
+    Command: `./render.sh manifests/19-log-forwarder.yaml --check && ./render.sh manifests/19-log-forwarder.yaml --apply`
+    Check: `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready, and the
+    collector pods run in `openshift-logging`.
+20. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
     Command: `./verify.sh`
-19. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
+21. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
     Command: `./demo-run.sh --dry-run`
-20. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
+22. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
     Command: `./demo-run.sh --pause`
 
 ## Run the demo

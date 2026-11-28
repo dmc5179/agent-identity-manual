@@ -18,10 +18,9 @@ Sources: Red Hat OpenShift AI 3.5, *Administer OpenShift AI*, "Enable the observ
 "View traces in external tracing platforms"; Red Hat build of OpenTelemetry 3.11, *Forwarding
 telemetry*.
 
-**Not the ClusterLogForwarder.** These are OpenTelemetry spans, not log lines. The
-ClusterLogForwarder takes only `application`, `infrastructure` and `audit` logs and a `receiver`
-for `http` or `syslog` (Red Hat OpenShift Logging 6.6, *Discover*, "Inputs and outputs"). OGX's
-container log has none of the fields in TRACE-FIELDS.md.
+**Not the ClusterLogForwarder.** These are OpenTelemetry spans, not log lines, and OGX's container
+log has none of the fields in TRACE-FIELDS.md. The ClusterLogForwarder sends the log lines as well,
+optionally: see [Log lines (optional)](#log-lines-optional).
 
 ## Team A: what to configure
 
@@ -77,3 +76,51 @@ before production.
 Fields that need care on the receiving side: `user.id` (a user name, personal data), the Keycloak
 session and token identifiers (`kc.*`, when Keycloak tracing is on), and `db.statement` (full SQL;
 the shipped `10-ogx.yaml` turns database spans off).
+
+## Log lines (optional)
+
+Steps 18–19 (`manifests/18-logging-operator.yaml`, `manifests/19-log-forwarder.yaml`) add Red Hat
+OpenShift Logging 6.6 and one ClusterLogForwarder `agent-logs`, so team B
+can also receive **log lines** from the same pods that send the traces. The forwarder only sends;
+there is no LokiStack on the cluster, so team B stores the lines. Turn each source on with a flag
+in `vars.env`:
+
+| Flag (`vars.env`) | What it sends | Output | How to correlate |
+|---|---|---|---|
+| `LOG_FWD_OGX` | the `ogx` container in `${OGX_NAMESPACE}` | OTLP to `LOG_RECEIVER_OTLP_URL`, for example `https://otlp.team-b.example.com:4318/v1/logs` (Technology Preview) | `trace_id=<32 hex>` inside the message text |
+| `LOG_FWD_AGENTS` | every container in `${AGENT_NAMESPACE}` except `ogx` (the two namespaces may be the same) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `trace_id` in the message, for Python agents that set `OTEL_PYTHON_LOG_CORRELATION=true` |
+| `LOG_FWD_GATEWAYS` | the RHCL gateway pods in `openshift-ingress` (Envoy access logs) and the MCP gateway pods in `mcp-gateway` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `x-request-id` |
+| `LOG_FWD_KUADRANT` | the Authorino and Limitador pods in `kuadrant-system` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | no request ID; join by pod and time |
+
+Team A:
+
+1. Set the `LOG_FWD_*` flags and the two `LOG_RECEIVER_*` URLs in `vars.env`, then apply steps 18
+   and 19 (see [QUICKSTART.md](QUICKSTART.md)). Check:
+   `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready.
+
+Team B:
+
+1. Accept **OTLP logs** at `/v1/logs` on the OTLP URL (the OGX container only), and **JSON POSTs**
+   on the HTTP URL for the rest.
+2. Each HTTP record carries the ViaQ fields `kubernetes.namespace_name`, `kubernetes.pod_name`,
+   `kubernetes.container_name`, `hostname`, `message`, `level`, `@timestamp` and `log_type`. Each
+   OTLP record carries `body`, `timeUnixNano`, `severityText` and `attributes`, plus the `k8s.*`
+   resource attributes (`k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name`, `k8s.node.name`).
+
+The OGX container writes `trace_id=<32 hex> span_id=<16 hex>` inside the message text:
+`OTEL_PYTHON_LOG_CORRELATION="true"` in `manifests/10-ogx.yaml` turns it on, and a Python agent
+gets the same lines by setting the same variable. Neither log output has a structured trace field,
+so the receiver extracts the IDs from the message with:
+
+```
+trace_id=([0-9a-f]{32}) span_id=([0-9a-f]{16})
+```
+
+To join a log line to its trace, take the `trace_id` from the line and open that trace in the
+console's **Observe → Traces**, or in team B's own store.
+
+Not yet tested on our lab.
+
+Sources: Red Hat OpenShift Logging 6.6, *Integrate* §1.4 (OTLP output) and §2.1–2.2 (HTTP output);
+*Configure* §6.1–6.2 (service account, forwarder) and §9.1 (outputs); *Reference* §1.1 (ViaQ
+fields) and §3.2 (OpenTelemetry semantic conventions).
