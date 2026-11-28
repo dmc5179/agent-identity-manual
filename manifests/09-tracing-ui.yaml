@@ -1,5 +1,6 @@
 # Step 9: console Observe -> Traces (Cluster Observability Operator distributed tracing plugin).
-# Pick the TempoStack "agents" and tenant "agents" in the UI. Readers need the ClusterRole from 07.
+# Pick "redhat-ods-monitoring / data-science-tempomonolithic" and tenant "redhat-ods-monitoring" in the UI.
+# Readers need the ClusterRole tempo-ods-traces-reader from 07.
 # Docs: COO UI plugins, ch. 4 (Distributed tracing UI plugin; GA)
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_cluster_observability_operator/1-latest/html-single/ui_plugins_for_red_hat_openshift_cluster_observability_operator/index
 # Notes: cluster-scoped. The name MUST be distributed-tracing; the API rejects any other

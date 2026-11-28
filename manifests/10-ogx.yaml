@@ -43,12 +43,12 @@ spec:
         - name: AUTH_VERIFY_TLS
           value: "true"
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
-          value: http://otel-collector.${TRACING_NAMESPACE}.svc:4318
+          value: http://data-science-collector-collector.redhat-ods-monitoring.svc.cluster.local:4318
         - name: OTEL_EXPORTER_OTLP_PROTOCOL
           value: http/protobuf
         - name: OTEL_SERVICE_NAME
           value: ogx
-        - name: OTEL_METRICS_EXPORTER       # the collector in 08 takes traces only
+        - name: OTEL_METRICS_EXPORTER       # traces only; OGX metrics are scraped by OpenShift AI
           value: none
         - name: OTEL_LOGS_EXPORTER
           value: none

@@ -1,0 +1,79 @@
+# Step 7: OpenShift AI observability stack: its OpenTelemetry collector and Tempo store the traces.
+# First turn tracing on in the DSCInitialization (the metrics part is what the MaaS observability
+# dashboard needs; traces deploys Tempo and adds a traces pipeline to data-science-collector):
+#
+#   oc patch dsci default-dsci --type merge -p '{"spec":{"monitoring":{"managementState":"Managed",
+#     "namespace":"redhat-ods-monitoring",
+#     "metrics":{"replicas":1,"storage":{"size":"5Gi","retention":"2d"}},
+#     "traces":{"storage":{"backend":"pv","size":"10Gi","retention":"48h"}}}}}'
+#
+# then apply this file.
+# Docs: Red Hat OpenShift AI 3.5, Administer OpenShift AI, 12.1 "Enable the observability stack",
+#   12.5 "View traces in external tracing platforms"
+#   https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/html-single/managing_openshift_ai/index
+# What OpenShift AI creates (lab, RHOAI 3.5.2, 2026-11-28):
+#   - OpenTelemetryCollector data-science-collector, Service data-science-collector-collector
+#     (4317 gRPC, 4318 HTTP) in redhat-ods-monitoring. Traces pipeline: k8sattributes and
+#     resourcedetection, so spans carry k8s.* and cloud.* resource attributes.
+#   - TempoMonolithic data-science-tempomonolithic, multitenant, tenant "redhat-ods-monitoring",
+#     gateway Service tempo-data-science-tempomonolithic-gateway (8080 HTTP).
+# Notes:
+#   - Requires the Cluster Observability Operator, Tempo and Red Hat build of OpenTelemetry operators.
+#   - backend: pv makes a TempoMonolithic (Technology Preview in Tempo); use s3 or gcs in production.
+#   - Known issue RHOAIENG-68229: the collector cannot write to its own Tempo (every span is dropped
+#     with "PermissionDenied desc = forbidden"). The first ClusterRole below is the workaround.
+#   - Verified on our lab 2026-11-28: a span sent to data-science-collector is readable through
+#     the Tempo gateway once the workaround is applied.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ${TRACING_NAMESPACE}        # holds the Instrumentation (08) and the trace-reader account
+---
+# Workaround for RHOAIENG-68229: let OpenShift AI's collector write to its Tempo tenant.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tempo-ods-traces-writer
+rules:
+  - apiGroups: [tempo.grafana.com]
+    resources: [redhat-ods-monitoring]   # the tenant name
+    resourceNames: [traces]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tempo-ods-traces-writer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tempo-ods-traces-writer
+subjects:
+  - kind: ServiceAccount
+    name: data-science-collector-collector
+    namespace: redhat-ods-monitoring
+---
+# Who can read the traces (console Observe -> Traces, trace-query.sh). Tenant access is global.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tempo-ods-traces-reader
+rules:
+  - apiGroups: [tempo.grafana.com]
+    resources: [redhat-ods-monitoring]
+    resourceNames: [traces]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tempo-ods-traces-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tempo-ods-traces-reader
+subjects:
+  - kind: Group
+    apiGroup: rbac.authorization.k8s.io
+    name: tracing-viewers             # a Keycloak group (groups claim)

@@ -23,8 +23,8 @@ at=$(oc get authentications.config.openshift.io cluster -o jsonpath='{.spec.type
 oi=$(oc get gatewayconfigs.services.platform.opendatahub.io default-gateway -o jsonpath='{.spec.oidc.issuerURL} cookie.refresh={.spec.cookie.refresh}' 2>/dev/null); echo "    RHOAI gateway OIDC: ${oi:-not set}"
 
 echo "Tracing"
-chk "TempoStack agents Ready" "oc get tempostacks.tempo.grafana.com agents -n ${TRACING_NAMESPACE:-tracing} -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -q True"
-chk "OpenTelemetry collector running" "oc get deploy otel-collector -n ${TRACING_NAMESPACE:-tracing} -o jsonpath='{.status.readyReplicas}' | grep -q 1"
+chk "OpenShift AI Tempo data-science-tempomonolithic Ready" "oc get tempomonolithics.tempo.grafana.com data-science-tempomonolithic -n redhat-ods-monitoring -o jsonpath='{.status.conditions[?(@.type==\"Ready\")].status}' | grep -q True"
+chk "OpenShift AI collector data-science-collector running" "oc get statefulsets.apps data-science-collector-collector -n redhat-ods-monitoring -o jsonpath='{.status.readyReplicas}' | grep -q -E '^[1-9]'"
 chk "Tracing UI plugin Available" "oc get uiplugins.observability.openshift.io distributed-tracing -o jsonpath='{.status.conditions[?(@.type==\"Available\")].status}' | grep -q True"
 
 echo "MCP gateway (optional)"

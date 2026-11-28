@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ogx-trace-check.sh - check one demo trace against every expectation TRACE-FORMAT.md's OGX
-# sections list, and print PASS or FAIL for each. Read through the Tempo gateway, the same way
-# trace-query.sh reads a trace (short-lived token for the trace-reader service account), or
-# check a saved OTLP JSON file offline.
+# sections list, and print PASS or FAIL for each. Read through OpenShift AI's Tempo gateway
+# (tenant redhat-ods-monitoring) the same way trace-query.sh reads a trace (short-lived token
+# for the trace-reader service account), or check a saved OTLP JSON file offline.
 #   ./ogx-trace-check.sh [--ogx-mcp] <trace-id>
 #   ./ogx-trace-check.sh [--ogx-mcp] --file <saved-trace.json>
 # --ogx-mcp adds the list_mcp_tools and invoke_mcp_tool checks; pass it when the demo run used
@@ -181,12 +181,12 @@ if [ "$MODE" = "file" ]; then
 fi
 
 oc create sa trace-reader -n "$ns" --dry-run=client -o yaml | oc apply -f - >/dev/null
-oc create clusterrolebinding trace-reader --clusterrole=tempo-agents-traces-reader \
+oc create clusterrolebinding trace-reader-ods --clusterrole=tempo-ods-traces-reader \
   --serviceaccount="$ns":trace-reader --dry-run=client -o yaml | oc apply -f - >/dev/null
 tok="$(oc create token trace-reader -n "$ns" --duration=10m)"
-oc port-forward -n "$ns" svc/tempo-agents-gateway 18080:8080 >/dev/null 2>&1 & pf=$!
+oc port-forward -n redhat-ods-monitoring svc/tempo-data-science-tempomonolithic-gateway 18080:8080 >/dev/null 2>&1 & pf=$!
 trap 'kill $pf 2>/dev/null' EXIT; sleep 3
 
 curl -sk -H "Authorization: Bearer $tok" \
-  "https://localhost:18080/api/traces/v1/agents/tempo/api/traces/$tid" \
+  "https://localhost:18080/api/traces/v1/redhat-ods-monitoring/tempo/api/traces/$tid" \
   | OGX_MCP="$OGX_MCP" python3 -c "$CHECK_PY"

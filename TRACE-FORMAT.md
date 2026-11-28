@@ -9,9 +9,9 @@ OpenTelemetry collector. The agent-side shapes come from traces captured on a la
 
 ## Transport and encoding
 
-- **Protocol:** OTLP (OpenTelemetry Protocol). OGX and the agents send OTLP/HTTP protobuf to the
-  collector (`:4318`); the collector forwards OTLP/gRPC (`:4317`) to Tempo, or to your endpoint if
-  an exporter for it is added.
+- **Protocol:** OTLP (OpenTelemetry Protocol). OGX and the agents send OTLP/HTTP protobuf to
+  OpenShift AI's collector `data-science-collector` (`:4318`); the collector forwards OTLP/gRPC
+  (`:4317`) to its Tempo, or to your endpoint if an exporter for it is added.
 - **Shape:** the standard OTLP trace message, `ExportTraceServiceRequest`:
 
 ```
@@ -134,7 +134,8 @@ Metrics are usually the better base for alerts, and traces for drilling into one
 ## Finding these spans in the console
 
 The console's Observe → Traces page (Cluster Observability Operator distributed tracing UI plugin)
-runs TraceQL against the TempoStack and tenant picked in the UI, with the same attribute names as in
+runs TraceQL against the tempo instance and tenant picked in the UI — `redhat-ods-monitoring` /
+`data-science-tempomonolithic`, tenant `redhat-ods-monitoring` — with the same attribute names as in
 the tables above. Ready-made queries for one user, one agent, the OGX hop, the MCP tool spans, the
 model rounds, the refused contrast call and slow spans are in
 [GUIDE.md, section 7](GUIDE.md#finding-the-trace-in-the-console).

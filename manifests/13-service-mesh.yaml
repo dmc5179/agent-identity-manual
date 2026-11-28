@@ -56,7 +56,7 @@ spec:
         - name: otel
           opentelemetry:
             port: 4317
-            service: otel-collector.${TRACING_NAMESPACE}.svc.cluster.local
+            service: data-science-collector-collector.redhat-ods-monitoring.svc.cluster.local
     # yamllint disable rule:comments-indentation
     # --- SPIRE as CA (uncomment with the CREATE_ONLY_MODE step above) ---
     # pilot:

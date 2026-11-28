@@ -47,7 +47,7 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 4 | `manifests/04-openshift-external-oidc.yaml` | 0; CA ConfigMap and console Secret first | **YES**: OAuth server off, ~20 min API rollout |
 | 5 | `manifests/05-rhoai-gateway-oidc.yaml` | 4 rolled out; gateway Secret first | dashboard sessions reset |
 | 6 | `manifests/06-maas-access.yaml` | 4 | no |
-| 7 | `manifests/07-tempo.yaml` | Tempo operator | no |
+| 7 | `manifests/07-observability.yaml` | Cluster Observability, Tempo, OpenTelemetry operators | no |
 | 8 | `manifests/08-opentelemetry.yaml` | 7 | no |
 | 9 | `manifests/09-tracing-ui.yaml` | 7, COO | no |
 | 10 | `manifests/10-ogx.yaml` | 0, 8 | no |
@@ -88,7 +88,7 @@ files: each file gives the `oc create secret` command.
 | 04, 05 | **Applied on our lab 2026-11-24** (OCP 4.22.18, RHOAI 3.5.2) to switch it to an in-cluster Keycloak, permanently: API server rollout, `oc` and console login with Keycloak tokens, RHOAI dashboard through Keycloak (cookie refresh 4m), MaaS keys minted with Keycloak tokens. Found and fixed: the placeholder CA ConfigMap in 04. Seen: the console's Copy login command omits `--oidc-certificate-authority`/`--callback-port`; the Web Terminal token expires after 5 minutes (WTO-660) |
 | Dev Spaces (GUIDE) | Applied on the lab 2026-11-25: `devspaces` client and audience, `networking.auth`; Keycloak login works. Workspaces get a kubeconfig with the user's token, not refreshed (works ~5 min) |
 | 06, 10, 11 | Server-side dry-run on the lab (RHOAI 3.5.2, RHCL 1.5.0) |
-| 07, 08, 09 | Applied on our lab 2026-11-24 (Tempo operator 0.22.0-5, OTel 0.158, COO 1.5.5): a trace showed user -> agent A -> agent B with both SPIFFE IDs and the user carried in baggage |
+| 07, 08, 09 | 07 applied on our lab 2026-11-28 (RHOAI 3.5.2): the DSCInitialization patch deployed OpenShift AI's collector and Tempo; with the RHAI-110509 workaround a span sent to data-science-collector was readable through the Tempo gateway. 08, 09 applied 2026-11-24 (OTel 0.158, COO 1.5.5): a trace showed user -> agent A -> agent B with both SPIFFE IDs and the user carried in baggage |
 | 13 | From the Red Hat docs only; Service Mesh is not on our lab |
 | `demo-trace.sh` MCP step | Run on the lab 2026-11-25 with and without `--mcp-tool`: the last agent's `tools/call` through the Connectivity Link 1.5 MCP gateway to the MCP server for Red Hat OpenShift, authenticated as the agent's service account; the server applied the agent's own RBAC |
 | `demo-run.sh` | Verified offline: `bash -n`, `shellcheck` with 0 warnings, `--help`, and the step flow (full run, `--dry-run`, `--skip-ogx`, `--step 3`, a failing step) against stub helpers. Not yet run against the lab |

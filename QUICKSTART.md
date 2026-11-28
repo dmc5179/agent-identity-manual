@@ -44,7 +44,7 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 | Red Hat build of Keycloak, or an existing Keycloak | 00, 04, 05, 10, 17 | the CSV shows Succeeded: `oc get csv -A \| grep keycloak`; with an existing Keycloak, the issuer answers `/.well-known/openid-configuration` |
 | Red Hat build of Tempo | 07–09 | the CSV shows Succeeded: `oc get csv -A \| grep tempo` |
 | Red Hat build of OpenTelemetry ([install](https://docs.redhat.com/en/documentation/red_hat_build_of_opentelemetry/3.11/html-single/installing_red_hat_build_of_opentelemetry/index); configured by 08 and 10, see [FORWARDING](FORWARDING.md)) | 08, 10, 12 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
-| Cluster Observability Operator | 09, 16 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
+| Cluster Observability Operator | 07, 09, 16 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
 | Red Hat Connectivity Link 1.5 with the MCP gateway operator | 11, 14, 15, 17 | the CSVs show Succeeded: `oc get csv -A \| grep -e kuadrant -e mcp` |
 | Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 12, 15, 17 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
 | OpenShift Service Mesh 3 (only for the optional mesh step) | 13 | the CSV shows Succeeded: `oc get csv -A \| grep ossm` |
@@ -72,16 +72,16 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 6. **MaaS access** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — lets your Keycloak group and the agent service accounts use the model.
    Command: set `<model>` and `<model-ns>` in the file, then `./render.sh manifests/06-maas-access.yaml --check && ./render.sh manifests/06-maas-access.yaml --apply`
    Check: `oc get maasauthpolicies,maassubscriptions -n models-as-a-service` lists the objects for your model.
-7. **Tempo** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — the trace store with the `agents` tenant behind a gateway.
-   Command: the `tempo-s3` Secret from the file header first, then `./render.sh manifests/07-tempo.yaml --check && ./render.sh manifests/07-tempo.yaml --apply`
-   Check: `oc get tempostacks.tempo.grafana.com agents -n $TRACING_NAMESPACE -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'` prints True.
-8. **OpenTelemetry collector** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — receives OTLP from the agents and OGX and writes to the `agents` tenant.
+7. **OpenShift AI observability (traces)** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — the DSCInitialization patch turns on `spec.monitoring.traces`: OpenShift AI's collector `data-science-collector` and Tempo store `data-science-tempomonolithic` in `redhat-ods-monitoring` hold the traces.
+   Command: the `oc patch dsci` command from the header of `manifests/07-observability.yaml`, then `./render.sh manifests/07-observability.yaml --check && ./render.sh manifests/07-observability.yaml --apply`
+   Check: `oc get tempomonolithics.tempo.grafana.com data-science-tempomonolithic -n redhat-ods-monitoring` shows READY True.
+8. **Instrumentation for the agents** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — Python auto-instrumentation for the agent pods; the injected SDK sends their traces to `data-science-collector`.
    Command: `./render.sh manifests/08-opentelemetry.yaml --check && ./render.sh manifests/08-opentelemetry.yaml --apply`
-   Check: `oc get deploy otel-collector -n $TRACING_NAMESPACE -o jsonpath='{.status.readyReplicas}'` prints 1.
-9. **Traces UI** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — turns on console Observe → Traces for the TempoStack; give readers the `tracing-viewers` group.
+   Check: `oc get instrumentation agents -n $TRACING_NAMESPACE` finds the Instrumentation.
+9. **Traces UI** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — turns on console Observe → Traces for the Tempo from 07; give readers the `tracing-viewers` group.
     Command: `./render.sh manifests/09-tracing-ui.yaml --check && ./render.sh manifests/09-tracing-ui.yaml --apply`, then `oc adm groups new tracing-viewers <you>` (a Keycloak group of that name, since the switch has run).
     Check: `oc get uiplugins.observability.openshift.io distributed-tracing -o jsonpath='{.status.conditions[?(@.type=="Available")].status}'` prints True.
-10. **OGX server** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — the model server that accepts only Keycloak tokens and traces to the collector; its database Secret, MaaS key and ingress CA come first (commands in GUIDE 4).
+10. **OGX server** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — the model server that accepts only Keycloak tokens and traces to OpenShift AI's collector `data-science-collector`; its database Secret, MaaS key and ingress CA come first (commands in GUIDE 4).
     Command: `./render.sh manifests/10-ogx.yaml --check && ./render.sh manifests/10-ogx.yaml --apply`
     Check: `oc get ogxservers.ogx.io ogx -n $OGX_NAMESPACE` shows the server, with an available replica about a minute later.
 11. **Gateway policy (optional)** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — an Authorino AuthPolicy that accepts a Keycloak user or a SPIRE agent at one of your HTTPRoutes.
@@ -123,7 +123,8 @@ cp demo.env.example demo.env && vi demo.env
 - Log in fresh from a terminal or the console just before the run: a Keycloak-issued login lasts
   minutes, and an expired token stops the OGX token step. That step prompts once for the demo
   user's Keycloak password; the script never prints the token.
-- To watch, open **Observe → Traces** in the console and pick the TempoStack and tenant. Widen the
+- To watch, open **Observe → Traces** in the console and pick the tempo `data-science-tempomonolithic`
+  and tenant `redhat-ods-monitoring`. Widen the
   time range if a trace is missing from the list; raise the trace limit or sort by span count to
   bring the full OGX run to the top. `demo-run.sh` prints every trace ID to paste into TraceQL.
 - To show usage and enforcement numbers on dashboards beside the traces, apply

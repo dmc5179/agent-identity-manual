@@ -275,7 +275,7 @@ print_summary() {
   printf '%-4s %-14s %-34s %s\n' "2" "contrast" "${TRACE[2]:--}" "${RESULT[2]:-not run}"
   printf '%-4s %-14s %-34s %s\n' "3" "OGX hop" "${TRACE[3]:--}" "${RESULT[3]:-not run}"
   echo ""
-  echo "Console: Observe > Traces; TempoStack agents, tenant agents (namespace $TRACING_NAMESPACE)."
+  echo "Console: Observe > Traces; OpenShift AI's Tempo, tenant redhat-ods-monitoring (namespace $TRACING_NAMESPACE holds the Instrumentation)."
   echo "Search a trace ID, or TraceQL: { span.user.id = \"$DEMO_USER\" } for every span of this user."
   if [ -n "${TRACE[3]}" ]; then
     echo "The OGX spans: { resource.service.name = \"ogx\" }."

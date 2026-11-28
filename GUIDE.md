@@ -37,15 +37,23 @@ Using SPIRE as the Service Mesh CA later? Set `CREATE_ONLY_MODE=true` on the ZTW
 ## 2. Tracing (no downtime, ~20 min)
 
 ```bash
-oc create namespace "$TRACING_NAMESPACE"
-oc create secret generic tempo-s3 -n "$TRACING_NAMESPACE" --from-literal=bucket=<bucket> \
-  --from-literal=endpoint=https://s3.<region>.amazonaws.com \
-  --from-literal=access_key_id=<id> --from-literal=access_key_secret=<secret>
-./render.sh manifests/07-tempo.yaml --apply                  # wait: TempoStack agents Ready
-./render.sh manifests/08-opentelemetry.yaml --apply          # collector + Python Instrumentation
+# 07: run the oc patch dsci command from the file header first, then apply it:
+./render.sh manifests/07-observability.yaml --check && ./render.sh manifests/07-observability.yaml --apply
+oc get tempomonolithics.tempo.grafana.com data-science-tempomonolithic -n redhat-ods-monitoring   # wait: READY True
+# 08: Python auto-instrumentation for the agents (07 creates $TRACING_NAMESPACE):
+./render.sh manifests/08-opentelemetry.yaml --check && ./render.sh manifests/08-opentelemetry.yaml --apply
+oc get instrumentation agents -n "$TRACING_NAMESPACE"        # the Instrumentation is there
 oc apply -f manifests/09-tracing-ui.yaml                     # console: Observe -> Traces
 oc adm groups new tracing-viewers <you>            # or a Keycloak group of that name after step 3
 ```
+
+Traces go to OpenShift AI's own observability stack, not a separate tracing install: the DSCInitialization
+patch in 07 turns on `spec.monitoring.traces`, which deploys the collector `data-science-collector` and the
+Tempo store `data-science-tempomonolithic` in `redhat-ods-monitoring`, and the agents (08) send OTLP to that
+collector through the Instrumentation in `$TRACING_NAMESPACE`. Known issue RHOAIENG-68229 (RHAI-110509): the
+collector cannot write to its own Tempo until the `tempo-ods-traces-writer` ClusterRole from 07 is applied, so
+apply 07 in full; without the workaround every span is dropped with `PermissionDenied`. Production storage
+(s3 or gcs instead of the pv used here) and the doc links are in the 07 header.
 
 ## 3. Sign-in switch (CHANGE WINDOW, ~30 min)
 
@@ -200,8 +208,8 @@ Connectivity Link).
 ./trace-query.sh <trace-id>                        # user and SPIFFE ID on every hop
 ```
 
-In the console instead: **Observe → Traces**, pick TempoStack `agents`, tenant `agents`, and filter on
-`user.id` or `spiffe.id`.
+In the console instead: **Observe → Traces**, pick the tempo `data-science-tempomonolithic`, tenant
+`redhat-ods-monitoring`, and filter on `user.id` or `spiffe.id`.
 
 ## 7. Demo: a fresh trace at any time
 
@@ -215,7 +223,7 @@ console's timeline view reads like a real request. Those steps carry `demo.simul
 `demo-run.sh` runs the whole demo in one command, in presentation order: pre-flight (`verify.sh`,
 then a `demo-trace.sh --dry-run`), the chain, the contrast run when `DEMO_MCP_CONTRAST` is set, the
 OGX hop when `DEMO_OGX_URL` is set, and a summary table with every trace ID. Settings come from
-`demo.env`; the summary also prints the console hint, the TempoStack and tenant to open, and the
+`demo.env`; the summary also prints the console hint with the tempo and tenant to open, and the
 TraceQL tips below. `--pause` waits for Enter between steps while presenting, `--step N` runs one
 step while rehearsing one part, and `--dry-run` prints the plan of every step without creating pods.
 
@@ -226,9 +234,10 @@ cp demo.env.example demo.env && vi demo.env       # DEMO_USER and DEMO_AGENTS (n
 ./demo-trace.sh --user bob agents/planner=Planner agents/researcher=Researcher   # or on the command line
 ```
 
-In the console, open **Observe → Traces**, choose the TempoStack and tenant, and widen the time range
-if the trace is not listed: the default window can miss a trace made a few minutes earlier, and a
-trace from an earlier run only shows with a range that covers it (for example "Last 24 hours").
+In the console, open **Observe → Traces**, choose the tempo `data-science-tempomonolithic` and tenant
+`redhat-ods-monitoring`, and widen the time range if the trace is not listed: the default window can miss
+a trace made a few minutes earlier, and a trace from an earlier run only shows with a range that covers
+it (for example "Last 24 hours").
 
 **Optional MCP step.** With an MCP gateway on the cluster, the last agent can make one real MCP
 tool call through it, authenticated with its own service account token:
@@ -317,7 +326,8 @@ with pip. On a disconnected cluster, set `IMAGE` in `demo.env` to an image that 
 ### Finding the trace in the console
 
 On the console's **Observe → Traces** page (Cluster Observability Operator distributed tracing UI
-plugin), pick the TempoStack and tenant, then paste a TraceQL query into the search box. If the page
+plugin), pick the tempo instance `redhat-ods-monitoring`/`data-science-tempomonolithic` (tenant
+`redhat-ods-monitoring`), then paste a TraceQL query into the search box. If the page
 shows nothing, widen the time range first: the default window misses a trace made a few minutes
 earlier. The list also shows only a limited number of traces, so in a busy tenant a trace can be
 missing even inside the right window: raise the trace limit, or sort the list by span count, which

@@ -6,10 +6,24 @@ alert recipes and console queries are in [TRACE-FORMAT.md](TRACE-FORMAT.md); set
 
 - **Data:** OpenTelemetry traces in OTLP. One trace per user request, across the agents, OGX, the
   model calls and the MCP tools.
-- **Arrival:** OTLP to the Red Hat build of OpenTelemetry collector, which writes to the multitenant
-  Tempo store, tenant `agents` (`X-Scope-OrgID: agents`).
+- **Arrival:** OTLP to the OpenShift AI observability collector (`data-science-collector` in
+  `redhat-ods-monitoring`), which stores them in the OpenShift AI Tempo and can forward them to your
+  endpoint (see [FORWARDING.md](FORWARDING.md)).
 - **Join key:** the trace ID (16-byte hex) joins every hop; the parent span ID orders spans inside
   it (empty on the root span).
+
+## Find fields by what you want to see
+
+| To see | Fields | Section |
+|---|---|---|
+| Who asked for it | `user.id`, `spiffe.id`, `service.name`, `k8s.namespace.name`, `k8s.pod.name`; plus `kc.clientId`, `kc.realmName` if Keycloak tracing is on | [Resource attributes](#resource-attributes-every-span-of-a-process), [Span attributes](#span-attributes) |
+| What the AI did (model, tokens) | `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.id`, `gen_ai.operation.name`, `gen_ai.provider.name` | [Span attributes](#span-attributes) |
+| Which tools it called | `mcp.method.name`, `gen_ai.tool.name`, `mcp.tool.is_error`, `mcp.result.bytes`, `tool_name`, `server_label`, `server_url`, and the `list_mcp_tools` / `invoke_mcp_tool` span names | [Span attributes](#span-attributes), [Span types](#span-types) |
+| Health (errors, latency) | span status and duration, `http.response.status_code`, `url.path`, `http.route`, `mcp.tool.is_error` | [Span attributes](#span-attributes) |
+| Security events (refusals, guardrail blocks) | `http.response.status_code` `403` on the agent `tools/call` spans and gateway calls, together with `user.id` and `gen_ai.tool.name` | [Span attributes](#span-attributes) |
+| Where it ran | `k8s.*` resource attributes (including `k8s.cluster.name`), `cloud.*`, `container.image.name` / `.tag`, `server.address` | [Resource attributes](#resource-attributes-every-span-of-a-process), [Span attributes](#span-attributes) |
+
+Always present, whatever you query: trace ID, span ID, parent span ID, span name, start and end time, `service.name`.
 
 ## Resource attributes (every span of a process)
 
@@ -23,6 +37,8 @@ alert recipes and console queries are in [TRACE-FORMAT.md](TRACE-FORMAT.md); set
 | `k8s.pod.name`, `k8s.pod.uid`, `k8s.node.name`, `k8s.pod.start_time` | | where the pod runs | collector |
 | `k8s.deployment.name` | `ogx` | deployment (OGX only) | collector |
 | `container.image.name` / `.tag` | `registry.access.redhat.com/ubi9/python-312` | image in the pod | collector |
+| `k8s.cluster.name` | `mycluster-a1b2c` | cluster the span came from | collector (`resourcedetection`) |
+| `cloud.provider`, `cloud.platform`, `cloud.region` | `aws`, `aws_openshift`, `us-east-2` | where the cluster runs | collector (`resourcedetection`) |
 
 ## Span types
 

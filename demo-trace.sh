@@ -120,8 +120,10 @@ if [ -n "$MCP_ARGS_GUARDED" ]; then
   [ -z "$ENTRY_URL" ] || { echo "--mcp-args-guarded adds its own step and does not apply with --entry-url" >&2; exit 2; }
 fi
 
-NS_TRACING="${TRACING_NAMESPACE:-tracing}"
-OTLP="${OTLP_ENDPOINT:-http://otel-collector.${NS_TRACING}.svc.cluster.local:4318}"
+# Traces go to OpenShift AI's collector (data-science-collector in redhat-ods-monitoring, the
+# endpoint the Instrumentation in manifests/08-opentelemetry.yaml points at); OTLP_ENDPOINT
+# overrides it.
+OTLP="${OTLP_ENDPOINT:-http://data-science-collector-collector.redhat-ods-monitoring.svc.cluster.local:4318}"
 IMAGE="${IMAGE:-registry.access.redhat.com/ubi9/python-312}"
 PIP="${PIP_PACKAGES:-opentelemetry-sdk opentelemetry-exporter-otlp-proto-http spiffe}"
 # Every step below needs a working cluster login. An expired one (a Keycloak login lasts minutes)
@@ -554,7 +556,7 @@ fi
 echo
 echo "Trace ID: $TRACE_ID   (user.id = $USER_ID)"
 CONSOLE="$(oc whoami --show-console 2>/dev/null || true)"
-[ -n "$CONSOLE" ] && echo "Console:  $CONSOLE/observe/traces  (TempoStack agents, tenant agents; search the trace ID or user.id)"
+[ -n "$CONSOLE" ] && echo "Console:  $CONSOLE/observe/traces  (OpenShift AI's Tempo, tenant redhat-ods-monitoring; search the trace ID or user.id)"
 if [ -x ./trace-query.sh ] && [ -z "$ENTRY_URL" ]; then
   sleep 10; echo; ./trace-query.sh "$TRACE_ID" || true
 fi
