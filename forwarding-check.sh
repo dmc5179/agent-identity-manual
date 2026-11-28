@@ -20,7 +20,7 @@
 #      (no full log dump). A PermissionDenied for the Tempo exporter gets the
 #      manifests/07-observability.yaml hint (RHAI-110509 workaround, RHAI-136625).
 #   5. Log forwarder: the optional ClusterLogForwarder agent-logs in openshift-logging
-#      (QUICKSTART steps 18-19): its Ready condition and message, each pipeline with its
+#      (QUICKSTART steps 19-20): its Ready condition and message, each pipeline with its
 #      inputRefs and outputRefs, each output's name, type and URL (header values and secrets are
 #      never printed), each application input's includes/excludes namespaces and containers, the
 #      collector pods in openshift-logging (ready/total), and which LOG_FWD_* flags are on (the
@@ -215,15 +215,15 @@ fi
 # ---- 5. Log forwarder --------------------------------------------------------------------
 echo ""
 echo "Log forwarder"
-# The optional ClusterLogForwarder agent-logs (manifests/18-logging-operator.yaml plus
-# manifests/19-log-forwarder.yaml; QUICKSTART steps 18-19). Not set up is fine and does not
+# The optional ClusterLogForwarder agent-logs (manifests/19-logging-operator.yaml plus
+# manifests/20-log-forwarder.yaml; QUICKSTART steps 19-20). Not set up is fine and does not
 # change the exit code; set up but not Ready does. Header values and secrets are never printed.
 FWD_PY="$(cat <<'PYEOF'
 import json
 import os
 import sys
 
-# The four inputs map back to the vars.env flags by name (see manifests/19-log-forwarder.yaml).
+# The four inputs map back to the vars.env flags by name (see manifests/20-log-forwarder.yaml).
 FLAG_BY_INPUT = {
     "ogx": "LOG_FWD_OGX",
     "agents": "LOG_FWD_AGENTS",
@@ -321,12 +321,12 @@ PYEOF
 )"
 if ! oc get customresourcedefinitions.apiextensions.k8s.io \
       clusterlogforwarders.observability.openshift.io >/dev/null 2>&1; then
-  echo "    log forwarding is not set up (optional; QUICKSTART steps 18-19)"
+  echo "    log forwarding is not set up (optional; QUICKSTART steps 19-20)"
 else
   fwd_json="$(oc get clusterlogforwarders.observability.openshift.io agent-logs \
     -n openshift-logging -o json 2>/dev/null || true)"
   if [ -z "$fwd_json" ]; then
-    echo "    log forwarding is not set up (optional; QUICKSTART steps 18-19)"
+    echo "    log forwarding is not set up (optional; QUICKSTART steps 19-20)"
   else
     fwd_pods_file="$(mktemp "${TMPDIR:-/tmp}/forwarding-check-pods.XXXXXX")"
     trap 'rm -f "$keys_file" "$fwd_pods_file"' EXIT

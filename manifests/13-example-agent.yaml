@@ -1,4 +1,4 @@
-# Step 12: an example agent wired into everything: a SPIFFE identity (CSI socket), OpenTelemetry
+# Step 13: an example agent wired into everything: a SPIFFE identity (CSI socket), OpenTelemetry
 # auto-instrumentation (Instrumentation from 08), and a MaaS-capable service account (06).
 # Replace the image with your agent. Docs: SPIFFE CSI driver and Workload API (OCP 4.22 Security
 #   and compliance, ch. 12); OpenTelemetry Instrumentation (Red Hat build of OpenTelemetry).

@@ -32,7 +32,7 @@ oc get pods -n zero-trust-workload-identity-manager -w   # spire-server-0, one s
 ```
 
 Using SPIRE as the Service Mesh CA later? Set `CREATE_ONLY_MODE=true` on the ZTWIM Subscription
-**before** `02` (see `manifests/13-service-mesh.yaml`).
+**before** `02` (see `manifests/14-service-mesh.yaml`).
 
 ## 2. Tracing (no downtime, ~20 min)
 
@@ -163,14 +163,14 @@ oc label configmap ingress-ca -n "$OGX_NAMESPACE" ogx.io/watch=true   # without 
 vi vars.env                                        # OGX_DB_HOST: the endpoint in secrets/ogx-db.env
 ./render.sh manifests/10-ogx.yaml --check
 ./render.sh manifests/10-ogx.yaml --apply                    # wait for the OGXServer to go Ready (~1 min)
-./render.sh manifests/12-example-agent.yaml --apply          # replace the image with your agent
+./render.sh manifests/13-example-agent.yaml --apply          # replace the image with your agent
 ```
 
 When auth is on, OGX (manifests/10-ogx.yaml) accepts only Keycloak tokens whose `aud` claim includes the
 `ogx-api` audience; how to mint one for the demo is in section 7.
 
-Optional: `manifests/11-authpolicy-agent-or-user.yaml` (gateway accepts a Keycloak user OR a SPIRE agent) and
-`manifests/13-service-mesh.yaml` (read it fully first: it can break OpenShift's Gateway API).
+Optional: `manifests/12-authpolicy-agent-or-user.yaml` (gateway accepts a Keycloak user OR a SPIRE agent) and
+`manifests/14-service-mesh.yaml` (read it fully first: it can break OpenShift's Gateway API).
 
 ## 5. In your agent code
 
@@ -198,7 +198,7 @@ def handle(user_id, call_next_agent):
 ```
 
 For calls to another service, get a JWT-SVID with `fetch_jwt_svid(audience={"<audience>"})` and send it
-as `Authorization: Bearer`. The receiver verifies it against `$SPIRE_JWT_ISSUER` (file 11 does this in
+as `Authorization: Bearer`. The receiver verifies it against `$SPIRE_JWT_ISSUER` (file 12 does this in
 Connectivity Link).
 
 ## 6. Verify
@@ -347,9 +347,9 @@ span attributes.
 
 ### Dashboards for the demo
 
-`manifests/16-console-dashboards.yaml` adds two dashboards for the numbers behind the traces. Run its five
+`manifests/17-console-dashboards.yaml` adds two dashboards for the numbers behind the traces. Run its five
 commented patches (DSCInitialization, OdhDashboardConfig, Kuadrant, MaaSTenantConfig, the Perses
-UIPlugin), then `./render.sh manifests/16-console-dashboards.yaml --apply`. The DSCInitialization patch adds a
+UIPlugin), then `./render.sh manifests/17-console-dashboards.yaml --apply`. The DSCInitialization patch adds a
 Prometheus to `redhat-ods-monitoring`: check worker CPU first; `replicas: 1` halves the cost.
 
 | Where the audience looks | What it shows |
@@ -385,25 +385,14 @@ KuadrantControlPlane named `default` deploys the Authorino, Limitador and DNS op
 MCP gateway controller, which have no Subscription or CSV of their own. Do not install Authorino,
 Limitador, DNS or MCP gateway operators separately, and skip the 1.5 doc step that installs a
 separate `mcp-gateway` Subscription. A Kuadrant CR is required (optional
-`spec.observability.enable: true` adds metrics monitors only; create the `kuadrant-system`
-namespace first):
-
-```yaml
-apiVersion: kuadrant.io/v1beta1
-kind: Kuadrant
-metadata:
-  name: kuadrant
-  namespace: kuadrant-system
-spec:
-  observability:
-    enable: true
-```
+`spec.observability.enable: true` adds metrics monitors only): `manifests/11-kuadrant.yaml` creates
+the `kuadrant-system` namespace and applies it (QUICKSTART step 11).
 
 Red Hat Connectivity Link 1.5 ships the MCP gateway: agents call MCP servers through the cluster
 ingress instead of reaching each server directly, and every call is authenticated with the identity
-work in this guide. `manifests/14-mcp-gateway.yaml` holds tested manifests for all of this as plain objects
+work in this guide. `manifests/15-mcp-gateway.yaml` holds tested manifests for all of this as plain objects
 (no AutoShift), taken from a working lab cluster on OpenShift 4.22, Connectivity Link 1.5 and RHOAI
-3.5.2. Apply it with `./render.sh manifests/14-mcp-gateway.yaml --check`, then `./render.sh manifests/14-mcp-gateway.yaml
+3.5.2. Apply it with `./render.sh manifests/15-mcp-gateway.yaml --check`, then `./render.sh manifests/15-mcp-gateway.yaml
 --apply`; the MCP server for Red Hat OpenShift installs by Helm first, with the command in that
 file's header.
 
@@ -437,7 +426,7 @@ MCPServerRegistration to the versions it really serves.
 
 ### Guardrails on tool calls (NeMo)
 
-`manifests/15-nemo-mcp-guardrails.yaml` puts NeMo Guardrails in front of this gateway: it checks every tool
+`manifests/16-nemo-mcp-guardrails.yaml` puts NeMo Guardrails in front of this gateway: it checks every tool
 call's arguments before the gateway proxies the call, and every tool result before it returns to
 the client. Arguments that trip a rail come back as HTTP 403 "blocked by guardrails"; a result
 that trips a rail returns as an MCP error result. The file uses the built-in rails only (email
@@ -455,7 +444,7 @@ MCPGatewayExtension first (the file header gives the order).
 
 ### Playground: one question, two users
 
-Apply `manifests/17-playground-mcp.yaml` and the commands in its header: the gateway as a ConfigMap key (its
+Apply `manifests/18-playground-mcp.yaml` and the commands in its header: the gateway as a ConfigMap key (its
 in-cluster HTTP address, because the dashboard does not trust the route's ingress certificate) and
 edit on the playground's project for the second user. Then, in the RHOAI dashboard, open the playground and ask one question as two users:
 

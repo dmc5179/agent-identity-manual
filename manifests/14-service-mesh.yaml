@@ -1,4 +1,4 @@
-# Step 13 (OPTIONAL, read all of this first): OpenShift Service Mesh 3 for agent-to-agent mTLS.
+# Step 14 (OPTIONAL, read all of this first): OpenShift Service Mesh 3 for agent-to-agent mTLS.
 # Skip it unless you need mesh mTLS/policy: agents already have SPIFFE identities from 02/03.
 # Docs: OSSM 3.5 Installing (2.3 sidecar, 2.4 discovery selectors, 7 SPIRE, 9 multiple meshes)
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_service_mesh/3.5/html-single/installing/index

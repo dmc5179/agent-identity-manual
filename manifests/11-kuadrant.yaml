@@ -1,0 +1,28 @@
+# Step 11: the Kuadrant CR that turns on Connectivity Link 1.5 (AuthPolicy, the MCP gateway).
+# Install the Connectivity Link 1.5 operator first: one rhcl-operator Subscription. Its cluster-scoped
+# KuadrantControlPlane "default" deploys the Authorino, Limitador and DNS operators and the MCP
+# gateway controller; they have no Subscription or CSV of their own, so do not install them
+# separately, and skip the separate mcp-gateway Subscription in the 1.5 "Install the MCP gateway"
+# doc (OSDOCS-24091).
+# Docs: Red Hat Connectivity Link 1.5, Install Connectivity Link 1.2 (Kuadrant CR); Observe 1.1
+#   https://docs.redhat.com/en/documentation/red_hat_connectivity_link/1.5/html-single/install_connectivity_link/index
+# Notes:
+#   - observability.enable adds the Authorino ServiceMonitor and Limitador PodMonitor (metrics only).
+#   - Check: oc get kuadrants.kuadrant.io kuadrant -n kuadrant-system shows Ready, and
+#     oc get kuadrantcontrolplanes.kuadrant.io default shows Ready.
+#   - Verified on our lab 2026-11-28 (RHCL 1.5.0): this spec, Ready; the KuadrantControlPlane reports
+#     ComponentsHealthy.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kuadrant-system
+---
+apiVersion: kuadrant.io/v1beta1
+kind: Kuadrant
+metadata:
+  name: kuadrant
+  namespace: kuadrant-system
+spec:
+  observability:
+    enable: true

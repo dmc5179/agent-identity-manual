@@ -1,4 +1,4 @@
-# Step 11 (optional): enforce "a known agent OR a signed-in user" at the gateway, using
+# Step 12 (optional): enforce "a known agent OR a signed-in user" at the gateway, using
 # Connectivity Link (Authorino). Accepts Keycloak tokens (people) and SPIRE JWT-SVIDs (agents),
 # and passes the identity to the backend as headers. Example target: an HTTPRoute in front of
 # an agent or OGX (OGX then uses its upstream_header auth provider).

@@ -22,10 +22,10 @@ Put every value in `demo.env`, a copy of `demo.env.example`.
 | Keycloak issuer | `KEYCLOAK_ISSUER` | `https://keycloak.example.com/realms/agents` | Must equal the token `iss` claim exactly |
 | Keycloak CLI client | `KEYCLOAK_CLI_CLIENT` | `oc-cli` | Public client, redirect `http://localhost:8080` |
 | Demo user | `DEMO_USER` | `alice` | In the `tracing-viewers` group, so it can see traces in the console; the presenter needs this user's Keycloak password |
-| Two or three agents | `DEMO_AGENTS` | `agents/planner=Planner agents/researcher=Researcher tools/mcp-client=MCP-Client` | `namespace/serviceaccount=Display name`, in call order. The service accounts exist (file `manifests/12-example-agent.yaml`); the SPIFFE ID rule selects their pods |
+| Two or three agents | `DEMO_AGENTS` | `agents/planner=Planner agents/researcher=Researcher tools/mcp-client=MCP-Client` | `namespace/serviceaccount=Display name`, in call order. The service accounts exist (file `manifests/13-example-agent.yaml`); the SPIFFE ID rule selects their pods |
 | One MCP tool and its arguments | `DEMO_MCP_TOOL`, `DEMO_MCP_ARGS` | `openshift_pods_list_in_namespace`, `{"namespace":"$NS"}` | Registered on the MCP gateway; give the last agent's service account RBAC for the tool. `$NS` becomes the agent namespace |
 | Contrast service account | `DEMO_MCP_CONTRAST` | `agents/demo-no-rbac=No-RBAC` | Create it with no role bindings, so the MCP server refuses its call |
-| Guardrail test arguments | `DEMO_MCP_ARGS_GUARDED` | `{"namespace":"$NS","note":"contact alice@example.com"}` | With `manifests/15-nemo-mcp-guardrails.yaml` applied: the last agent repeats the tool call with these arguments and the gateway refuses them (403). Needs `DEMO_MCP_TOOL` |
+| Guardrail test arguments | `DEMO_MCP_ARGS_GUARDED` | `{"namespace":"$NS","note":"contact alice@example.com"}` | With `manifests/16-nemo-mcp-guardrails.yaml` applied: the last agent repeats the tool call with these arguments and the gateway refuses them (403). Needs `DEMO_MCP_TOOL` |
 | OGX URL | `DEMO_OGX_URL` | `http://ogx-service.agents.svc.cluster.local:8321` | `<OGXServer>-service.<namespace>.svc.cluster.local:8321`; the operator names the Service after the OGXServer |
 | OGX model id | `DEMO_OGX_MODEL` | `vllm-inference/publishers/llm/models/qwen3-8b` | OGX prefixes `vllm-inference/` to the MaaS model id |
 | Question for OGX | `DEMO_OGX_PROMPT` | `How many pods are running in the namespace $NS? Use the tool.` | Ask something the MCP tool can answer, so OGX records an `invoke_mcp_tool` span |
@@ -40,23 +40,23 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 
 | Operator | Needed by (files) | Ready when |
 |---|---|---|
-| Zero Trust Workload Identity Manager | 01–03, 12 | the CSV shows Succeeded: `oc get csv -A \| grep zero-trust-workload-identity-manager` |
-| Red Hat build of Keycloak, or an existing Keycloak | 00, 04, 05, 10, 17 | the CSV shows Succeeded: `oc get csv -A \| grep keycloak`; with an existing Keycloak, the issuer answers `/.well-known/openid-configuration` |
+| Zero Trust Workload Identity Manager | 01–03, 13 | the CSV shows Succeeded: `oc get csv -A \| grep zero-trust-workload-identity-manager` |
+| Red Hat build of Keycloak, or an existing Keycloak | 00, 04, 05, 10, 18 | the CSV shows Succeeded: `oc get csv -A \| grep keycloak`; with an existing Keycloak, the issuer answers `/.well-known/openid-configuration` |
 | Red Hat build of Tempo | 07–09 | the CSV shows Succeeded: `oc get csv -A \| grep tempo` |
-| Red Hat build of OpenTelemetry ([install](https://docs.redhat.com/en/documentation/red_hat_build_of_opentelemetry/3.11/html-single/installing_red_hat_build_of_opentelemetry/index); configured by 08 and 10, see [FORWARDING](FORWARDING.md)) | 08, 10, 12 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
-| Cluster Observability Operator | 07, 09, 16 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
-| Red Hat Connectivity Link 1.5 (one rhcl-operator subscription) | 11, 14, 15, 17 | `oc get csv -n openshift-operators \| grep rhcl-operator` shows Succeeded, `oc get kuadrantcontrolplanes.kuadrant.io default` shows Ready, and `oc get deploy -n openshift-operators mcp-gateway-controller authorino-operator` shows both available; then create the Kuadrant CR (GUIDE) |
-| Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 12, 15, 17 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
-| OpenShift Service Mesh 3 (only for the optional mesh step) | 13 | the CSV shows Succeeded: `oc get csv -A \| grep ossm` |
+| Red Hat build of OpenTelemetry ([install](https://docs.redhat.com/en/documentation/red_hat_build_of_opentelemetry/3.11/html-single/installing_red_hat_build_of_opentelemetry/index); configured by 08 and 10, see [FORWARDING](FORWARDING.md)) | 08, 10, 13 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
+| Cluster Observability Operator | 07, 09, 17 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
+| Red Hat Connectivity Link 1.5 (one rhcl-operator subscription) | 11, 12, 15, 16, 18 | `oc get csv -n openshift-operators \| grep rhcl-operator` shows Succeeded, `oc get kuadrantcontrolplanes.kuadrant.io default` shows Ready, and `oc get deploy -n openshift-operators mcp-gateway-controller authorino-operator` shows both available; then create the Kuadrant CR (GUIDE) |
+| Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 13, 16, 18 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
+| OpenShift Service Mesh 3 (only for the optional mesh step) | 14 | the CSV shows Succeeded: `oc get csv -A \| grep ossm` |
 
 Connectivity Link 1.5 installs as one `rhcl-operator` subscription. Its cluster-scoped
 KuadrantControlPlane (`default`) then deploys the Authorino, Limitador and DNS operators and the
 MCP gateway controller; these have no Subscription or CSV of their own, so do not install
-Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is required (see
-GUIDE section 8). The 1.5 doc step that installs a separate `mcp-gateway` Subscription is already
+Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is required (step 11). The 1.5 doc step that installs a separate
+`mcp-gateway` Subscription is already
 done by the control plane; skip it.
 
-### Steps 0–22: apply in this order (step N applies file NN)
+### Steps 0–23: apply in this order (step N applies file NN)
 
 0. **Keycloak realm** ([GUIDE 0](GUIDE.md#0-prepare-15-min)) — creates the realm's clients, groups and token mappers that every later step trusts.
    Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`. Import `realm-filled.json` in Keycloak: Realm settings → Action → Partial import (or `kcadm`).
@@ -91,44 +91,47 @@ done by the control plane; skip it.
 10. **OGX server** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — the model server that accepts only Keycloak tokens and traces to OpenShift AI's collector `data-science-collector`; its database Secret, MaaS key and ingress CA come first (commands in GUIDE 4).
     Command: `./render.sh manifests/10-ogx.yaml --check && ./render.sh manifests/10-ogx.yaml --apply`
     Check: `oc get ogxservers.ogx.io ogx -n $OGX_NAMESPACE` shows the server, with an available replica about a minute later.
-11. **Gateway policy (optional)** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — an Authorino AuthPolicy that accepts a Keycloak user or a SPIRE agent at one of your HTTPRoutes.
-    Command: set `<route-to-protect>`, then `./render.sh manifests/11-authpolicy-agent-or-user.yaml --check && ./render.sh manifests/11-authpolicy-agent-or-user.yaml --apply`
+11. **Kuadrant CR (Connectivity Link 1.5)** ([GUIDE 8](GUIDE.md#8-mcp-tools-through-the-mcp-gateway)) — the `kuadrant-system` namespace and the Kuadrant CR that turns on Connectivity Link; AuthPolicy and the MCP gateway need it.
+    Command: `./render.sh manifests/11-kuadrant.yaml --check && ./render.sh manifests/11-kuadrant.yaml --apply`
+    Check: `oc get kuadrants.kuadrant.io kuadrant -n kuadrant-system` shows Ready.
+12. **Gateway policy (optional)** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — an Authorino AuthPolicy that accepts a Keycloak user or a SPIRE agent at one of your HTTPRoutes.
+    Command: set `<route-to-protect>`, then `./render.sh manifests/12-authpolicy-agent-or-user.yaml --check && ./render.sh manifests/12-authpolicy-agent-or-user.yaml --apply`
     Check: `oc get authpolicies.kuadrant.io agent-or-user -n $AGENT_NAMESPACE` finds the policy.
-12. **Example agents** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — the agent namespace, service accounts and a demo agent wired for SPIFFE, tracing and MaaS.
-    Command: `./render.sh manifests/12-example-agent.yaml --check && ./render.sh manifests/12-example-agent.yaml --apply`
+13. **Example agents** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — the agent namespace, service accounts and a demo agent wired for SPIFFE, tracing and MaaS.
+    Command: `./render.sh manifests/13-example-agent.yaml --check && ./render.sh manifests/13-example-agent.yaml --apply`
     Check: `oc get pods -n $AGENT_NAMESPACE` shows the agent pods Running.
-13. **Service Mesh (optional)** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — OpenShift Service Mesh 3 for agent-to-agent mTLS; read the whole file first, because it can break the cluster's Gateway API.
-    Command: `./render.sh manifests/13-service-mesh.yaml --check && ./render.sh manifests/13-service-mesh.yaml --apply`
+14. **Service Mesh (optional)** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — OpenShift Service Mesh 3 for agent-to-agent mTLS; read the whole file first, because it can break the cluster's Gateway API.
+    Command: `./render.sh manifests/14-service-mesh.yaml --check && ./render.sh manifests/14-service-mesh.yaml --apply`
     Check: `oc get istiocni default && oc get istio agents-mesh` finds both control plane objects.
-14. **MCP server and gateway** ([GUIDE 8](GUIDE.md#8-mcp-tools-through-the-mcp-gateway)) — installs the MCP gateway objects and registers the MCP server for Red Hat OpenShift on it, so tool calls are authenticated and RBAC-checked.
-    Command: the Helm install from the file header first, then `./render.sh manifests/14-mcp-gateway.yaml --check && ./render.sh manifests/14-mcp-gateway.yaml --apply`
+15. **MCP server and gateway** ([GUIDE 8](GUIDE.md#8-mcp-tools-through-the-mcp-gateway)) — installs the MCP gateway objects and registers the MCP server for Red Hat OpenShift on it, so tool calls are authenticated and RBAC-checked.
+    Command: the Helm install from the file header first, then `./render.sh manifests/15-mcp-gateway.yaml --check && ./render.sh manifests/15-mcp-gateway.yaml --apply`
     Check: `oc get mcpserverregistrations.mcp.kuadrant.io -A` shows every registration with Ready=True.
-15. **Guardrails (optional)** ([GUIDE 8](GUIDE.md#guardrails-on-tool-calls-nemo)) — checks every tool call's arguments and results against NeMo built-in rails at the gateway.
-    Command: `./render.sh manifests/15-nemo-mcp-guardrails.yaml --check && ./render.sh manifests/15-nemo-mcp-guardrails.yaml --apply`, then the annotation command at the end of the file header.
+16. **Guardrails (optional)** ([GUIDE 8](GUIDE.md#guardrails-on-tool-calls-nemo)) — checks every tool call's arguments and results against NeMo built-in rails at the gateway.
+    Command: `./render.sh manifests/16-nemo-mcp-guardrails.yaml --check && ./render.sh manifests/16-nemo-mcp-guardrails.yaml --apply`, then the annotation command at the end of the file header.
     Check: `oc get mcpgatewayextensions mcp-gateway -n mcp-gateway` shows Ready after the annotation.
-16. **Dashboards (optional)** ([GUIDE 7](GUIDE.md#dashboards-for-the-demo)) — usage and enforcement dashboards beside the traces; the file's five commented `oc patch` commands go first.
-    Command: `./render.sh manifests/16-console-dashboards.yaml --check && ./render.sh manifests/16-console-dashboards.yaml --apply`
+17. **Dashboards (optional)** ([GUIDE 7](GUIDE.md#dashboards-for-the-demo)) — usage and enforcement dashboards beside the traces; the file's five commented `oc patch` commands go first.
+    Command: `./render.sh manifests/17-console-dashboards.yaml --check && ./render.sh manifests/17-console-dashboards.yaml --apply`
     Check: `oc get persesdashboard dashboard-5-agent-gateways-admin -n redhat-ods-monitoring` finds the dashboard.
-17. **Playground (optional)** ([GUIDE 8](GUIDE.md#playground-one-question-two-users)) — registers the MCP gateway in the gen AI playground and gives the second demo user edit on the playground's project.
-    Command: the ConfigMap commands from the file header first, then `./render.sh manifests/17-playground-mcp.yaml --check && ./render.sh manifests/17-playground-mcp.yaml --apply`
+18. **Playground (optional)** ([GUIDE 8](GUIDE.md#playground-one-question-two-users)) — registers the MCP gateway in the gen AI playground and gives the second demo user edit on the playground's project.
+    Command: the ConfigMap commands from the file header first, then `./render.sh manifests/18-playground-mcp.yaml --check && ./render.sh manifests/18-playground-mcp.yaml --apply`
     Check: `oc get rolebinding playground-second-user-edit -n <playground-namespace>` finds the `edit` binding.
-18. **Logging operator (optional)** — installs Red Hat OpenShift Logging 6.6 in `openshift-logging` (forward only; no
-    LokiStack); nothing is sent until step 19.
-    Command: `./render.sh manifests/18-logging-operator.yaml --apply` (apply directly: `--check` fails here, because
+19. **Logging operator (optional)** — installs Red Hat OpenShift Logging 6.6 in `openshift-logging` (forward only; no
+    LokiStack); nothing is sent until step 20.
+    Command: `./render.sh manifests/19-logging-operator.yaml --apply` (apply directly: `--check` fails here, because
     the server-side dry run cannot create objects in the `openshift-logging` namespace that this same file creates;
-    step 19's `--check` works).
+    step 20's `--check` works).
     Check: `oc get csv -n openshift-logging` shows the `cluster-logging` CSV Succeeded.
-19. **Log forwarding (optional)** ([FORWARDING](FORWARDING.md#log-lines-optional)) — sends the selected containers' log
+20. **Log forwarding (optional)** ([FORWARDING](FORWARDING.md#log-lines-optional)) — sends the selected containers' log
     lines to team B; set the `LOG_FWD_*` flags and the `LOG_RECEIVER_OTLP_URL` and `LOG_RECEIVER_HTTP_URL` URLs in
     `vars.env` first.
-    Command: `./render.sh manifests/19-log-forwarder.yaml --check && ./render.sh manifests/19-log-forwarder.yaml --apply`
+    Command: `./render.sh manifests/20-log-forwarder.yaml --check && ./render.sh manifests/20-log-forwarder.yaml --apply`
     Check: `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready, and the
     collector pods run in `openshift-logging`.
-20. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
+21. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
     Command: `./verify.sh`
-21. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
+22. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
     Command: `./demo-run.sh --dry-run`
-22. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
+23. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
     Command: `./demo-run.sh --pause`
 
 ## Run the demo
@@ -147,9 +150,9 @@ cp demo.env.example demo.env && vi demo.env
   time range if a trace is missing from the list; raise the trace limit or sort by span count to
   bring the full OGX run to the top. `demo-run.sh` prints every trace ID to paste into TraceQL.
 - To show usage and enforcement numbers on dashboards beside the traces, apply
-  `manifests/16-console-dashboards.yaml` ([GUIDE 7](GUIDE.md#dashboards-for-the-demo)): the RHOAI Usage
+  `manifests/17-console-dashboards.yaml` ([GUIDE 7](GUIDE.md#dashboards-for-the-demo)): the RHOAI Usage
   dashboard (Technology Preview) plus an `agent-gateways` dashboard for the MCP gateway.
-- To show the identity check in the gen AI playground itself, apply `manifests/17-playground-mcp.yaml` and
+- To show the identity check in the gen AI playground itself, apply `manifests/18-playground-mcp.yaml` and
   follow [Playground: one question, two users](GUIDE.md#playground-one-question-two-users): the same
   question asked as two users, pods for one and forbidden for the other.
 

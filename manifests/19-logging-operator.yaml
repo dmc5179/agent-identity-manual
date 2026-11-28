@@ -1,4 +1,4 @@
-# Step 18 (OPTIONAL, apply before 19): the Red Hat OpenShift Logging Operator, for its log
+# Step 19 (OPTIONAL, apply before 20): the Red Hat OpenShift Logging Operator, for its log
 # collector. Forward only: there is no LokiStack and no log store here — installing the operator
 # "deploys the log collector but does not configure log storage or forwarding", and a
 # ClusterLogForwarder to an external system is the alternative to a LokiStack (Install, ch. 4).
@@ -9,7 +9,7 @@
 # server-side dry run cannot create objects in the openshift-logging namespace this file creates);
 # the cluster-logging CSV reached Succeeded.
 # Notes:
-#   - This file is separate from 19-log-forwarder.yaml because the ClusterLogForwarder CRD only
+#   - This file is separate from 20-log-forwarder.yaml because the ClusterLogForwarder CRD only
 #     exists once this operator is installed.
 #   - Disconnected clusters: source is your mirrored redhat-operators catalog, not the internet.
 ---

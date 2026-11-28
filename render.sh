@@ -17,7 +17,7 @@ set -a; . ./vars.env; set +a
 vars="$(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/${\1}/p' vars.env | tr '\n' ' ')"
 # Flag blocks (before envsubst): the "# @if VAR" and "# @endif" marker lines are dropped, and the
 # lines between them are kept only when VAR is exactly "true" in vars.env; unknown or unset counts
-# as false. "# @if A|B|C" keeps the block when at least one of them is "true". Blocks may be nested (19-log-forwarder.yaml needs one level): an inner block is kept
+# as false. "# @if A|B|C" keeps the block when at least one of them is "true". Blocks may be nested (20-log-forwarder.yaml needs one level): an inner block is kept
 # only when every block around it is kept too.
 out="$(awk '
   BEGIN { depth = 0; nfalse = 0 }   # numeric from the start: falseat[""] != falseat[0] in awk

@@ -79,7 +79,7 @@ the shipped `10-ogx.yaml` turns database spans off).
 
 ## Log lines (optional)
 
-Steps 18–19 (`manifests/18-logging-operator.yaml`, `manifests/19-log-forwarder.yaml`) add Red Hat
+Steps 19–20 (`manifests/19-logging-operator.yaml`, `manifests/20-log-forwarder.yaml`) add Red Hat
 OpenShift Logging 6.6 and one ClusterLogForwarder `agent-logs`, so team B
 can also receive **log lines** from the same pods that send the traces. The forwarder only sends;
 there is no LokiStack on the cluster, so team B stores the lines. Turn each source on with a flag
@@ -100,8 +100,8 @@ cluster autoscaler added a worker. If that is unwanted, lower the request with
 
 Team A:
 
-1. Set the `LOG_FWD_*` flags and the two `LOG_RECEIVER_*` URLs in `vars.env`, then apply steps 18
-   and 19 (see [QUICKSTART.md](QUICKSTART.md)). Check:
+1. Set the `LOG_FWD_*` flags and the two `LOG_RECEIVER_*` URLs in `vars.env`, then apply steps 19
+   and 20 (see [QUICKSTART.md](QUICKSTART.md)). Check:
    `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready.
 
 Team B:
@@ -133,7 +133,7 @@ log format.
 To join a log line to its trace, take the trace ID and open that trace in the console's
 **Observe → Traces**, or in team B's own store.
 
-Verified on our lab 2026-11-28 (Logging 6.6.2): steps 18–19 applied with all flags on. In a few
+Verified on our lab 2026-11-28 (Logging 6.6.2): steps 19–20 applied with all flags on. In a few
 minutes team B received openshift-ingress gateway pods 2,915 records, `mcp-gateway` 726 (712 of them
 from the `nemo-guardrails` container), `kuadrant-system` 318 (Authorino), the agent namespace 10 and
 OGX 647; 16 of the OGX OTLP records carried a structured TraceId, the demo run's trace ID among

@@ -1,4 +1,4 @@
-# Step 19 (OPTIONAL, apply after 18): forward the agent logs to another team's receivers, through
+# Step 20 (OPTIONAL, apply after 19): forward the agent logs to another team's receivers, through
 # one ClusterLogForwarder (Logging 6 API, observability.openshift.io/v1). Five sources, each behind
 # a LOG_FWD_* flag in vars.env, which render.sh turns into the @if blocks below:
 #   LOG_FWD_OGX          the "ogx" container in ${OGX_NAMESPACE} -> OTLP output (Technology Preview).
@@ -33,7 +33,7 @@
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/configure/index
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/integrate/index
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/reference/index
-# Verified on our lab 2026-11-28 (Logging 6.6.2): applied after 18 with all five flags on; in a few
+# Verified on our lab 2026-11-28 (Logging 6.6.2): applied after 19 with all five flags on; in a few
 #   minutes the HTTP output carried openshift-ingress gateway pods 2,915 records, mcp-gateway 726
 #   (712 from nemo-guardrails), kuadrant-system 318 (Authorino) and the agent namespace 10, and the
 #   OTLP output OGX's 647; the pod-name filter dropped the router and istiod.
