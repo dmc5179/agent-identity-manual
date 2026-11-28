@@ -4,6 +4,8 @@ Bare YAML for a cluster where the operators are **installed but not configured**
 OpenShift AI 3.5 (OGX, MaaS), Connectivity Link 1.5, Red Hat build of OpenTelemetry, Tempo, the
 Cluster Observability Operator and OpenShift Service Mesh 3. No AutoShift, one optional Helm step (the MCP server for Red Hat OpenShift, in 14).
 
+**Two teams:** the platform team starts at [PLATFORM-TEAM.md](PLATFORM-TEAM.md), the logging team at [LOGGING-TEAM.md](LOGGING-TEAM.md).
+
 **Start with [QUICKSTART.md](QUICKSTART.md)**, a one-page path to build the environment and run the demo. [GUIDE.md](GUIDE.md) has the steps, commands, checks and troubleshooting. Helpers: `render.sh` (fills
 `vars.env` into a file, then prints, dry-runs or applies it), `verify.sh` (one line per component), `trace-query.sh`
 (prints one trace with the user and SPIFFE ID on each hop), `demo-trace.sh` (a fresh user → agent → agent trace
@@ -12,7 +14,7 @@ printed from inside the pod: the projected service account token's claims with t
 SPIFFE workload API socket, the SPIFFE ID, and the pod's service account), `ogx-token.sh` (the Keycloak user
 token with the `ogx-api` audience OGX requires, for the demo's OGX hop), `demo-run.sh` (the
 whole demo in one command: pre-flight, the agent chain, the contrast run, the OGX hop, and a summary
-with the trace IDs), and `forwarding-check.sh` (what team A sends and team B should expect: where
+with the trace IDs), and `forwarding-check.sh` (what the platform team sends and the logging team should expect: where
 traces are stored, the exporters to other teams, the collector's traces pipeline, and recent export
 errors, ending with the field table from [TRACE-FIELDS.md](TRACE-FIELDS.md); see
 [FORWARDING.md](FORWARDING.md)). [TRACE-FORMAT.md](TRACE-FORMAT.md) describes
@@ -21,7 +23,7 @@ is the short field reference for a team receiving the traces into their own logg
 system. [FORWARDING.md](FORWARDING.md) tells the sending and receiving teams how to configure
 each side to forward those traces, and which fields arrive. It also covers the optional log-line
 forwarding (Red Hat OpenShift Logging 6.6, files 18–19): which containers each `LOG_FWD_*` flag
-sends, which output each uses, and how team B joins a log line to its trace.
+sends, which output each uses, and how the logging team joins a log line to its trace.
 
 Not perfect, a starting point. Each file says what it does, links the Red Hat doc, and lists the known
 issues that affect it.

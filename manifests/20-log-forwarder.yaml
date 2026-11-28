@@ -3,7 +3,7 @@
 # a LOG_FWD_* flag in vars.env, which render.sh turns into the @if blocks below:
 #   LOG_FWD_OGX          the "ogx" container in ${OGX_NAMESPACE} -> OTLP output (Technology Preview).
 #                        The OTel log records that carry trace context have a structured Trace ID and
-#                        Span ID, so team B joins them to traces by the record's TraceId field, no
+#                        Span ID, so the logging team joins them to traces by the record's TraceId field, no
 #                        regex (on our lab 16 of 647 OGX records carried them; the demo run's trace
 #                        ID was among them). 10-ogx.yaml sets OGX_LOG_FORMAT=json, so each record
 #                        is one JSON line with "otelTraceID" and "otelSpanID" keys (the default
@@ -54,7 +54,7 @@
 #     that needs it: the binding must exist before the input type is added, or the operator removes
 #     the collector DaemonSet (Configure 6.1).
 #   - The http output is always defined when the forwarder is; a flag combination can leave it
-#     unused, which is valid. Add authentication or tls from Integrate 2.1 when team B needs them.
+#     unused, which is valid. Add authentication or tls from Integrate 2.1 when the logging team needs them.
 #   - After applying, check the Authorized and Valid conditions (Configure 6.2.3):
 #       oc get clusterlogforwarder agent-logs -n openshift-logging -o jsonpath='{.status.conditions}'
 ---
@@ -156,13 +156,13 @@ spec:
   # @endif
   outputs:
     # @if LOG_FWD_OGX
-    - name: otlp-team-b                      # OTLP output (Technology Preview; Integrate 1.4)
+    - name: otlp-logging-team                      # OTLP output (Technology Preview; Integrate 1.4)
       type: otlp
       otlp:
-        url: ${LOG_RECEIVER_OTLP_URL}        # full OTLP/HTTP logs URL, e.g. https://otlp.team-b.example.com:4318/v1/logs
+        url: ${LOG_RECEIVER_OTLP_URL}        # full OTLP/HTTP logs URL, e.g. https://otlp.logging-team.example.com:4318/v1/logs
     # @endif
     # @if LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_GUARDRAILS|LOG_FWD_KUADRANT
-    - name: http-team-b                      # HTTP output, GA; JSON POSTs (Integrate 2.1-2.2)
+    - name: http-logging-team                      # HTTP output, GA; JSON POSTs (Integrate 2.1-2.2)
       type: http
       http:
         url: ${LOG_RECEIVER_HTTP_URL}
@@ -188,14 +188,14 @@ spec:
       inputRefs:
         - ogx
       outputRefs:
-        - otlp-team-b
+        - otlp-logging-team
     # @endif
     # @if LOG_FWD_AGENTS
     - name: agents-http
       inputRefs:
         - agents
       outputRefs:
-        - http-team-b
+        - http-logging-team
     # @endif
     # @if LOG_FWD_GATEWAYS
     - name: ingress-gateways-http            # own pipeline: the drop filter must not see mcp-gateway records
@@ -204,25 +204,25 @@ spec:
       filterRefs:
         - ingress-gateways-only
       outputRefs:
-        - http-team-b
+        - http-logging-team
     - name: mcp-gateway-http
       inputRefs:
         - mcp-gateway
       outputRefs:
-        - http-team-b
+        - http-logging-team
     # @endif
     # @if LOG_FWD_GUARDRAILS
     - name: guardrails-http
       inputRefs:
         - guardrails
       outputRefs:
-        - http-team-b
+        - http-logging-team
     # @endif
     # @if LOG_FWD_KUADRANT
     - name: kuadrant-http
       inputRefs:
         - kuadrant
       outputRefs:
-        - http-team-b
+        - http-logging-team
 # @endif
 # @endif

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# forwarding-check.sh - one command for both teams to see they are in sync: what team A's trace
-# forwarding looks like right now, and what team B should expect to receive (see FORWARDING.md).
+# forwarding-check.sh - one command for both teams to see they are in sync: what the platform team's trace
+# forwarding looks like right now, and what the logging team should expect to receive (see FORWARDING.md).
 #
 #   ./forwarding-check.sh                            # redhat-ods-monitoring, last 15m
 #   ./forwarding-check.sh --namespace-monitoring NS  # another monitoring namespace
@@ -26,7 +26,7 @@
 #      collector pods in openshift-logging (ready/total), and which LOG_FWD_* flags are on (the
 #      inputs named ogx, agents, gateways, kuadrant). Not set up is fine and does not change the
 #      exit code; set up but not Ready exits 1.
-#   6. What team B receives: the "Find fields by what you want to see" table, extracted from
+#   6. What the logging team receives: the "Find fields by what you want to see" table, extracted from
 #      TRACE-FIELDS.md next to this script, so the output and the doc never diverge.
 #
 # Exit code: 0 when traces are on, no export errors were found and the log forwarder (if any) is
@@ -100,7 +100,7 @@ with open(os.environ["EXPORTER_KEYS_FILE"], "w", encoding="utf-8") as f:
     for key in keys:
         f.write(key + "\n")
 if not keys:
-    print("    no external exporters (team B receives nothing yet; see FORWARDING.md)")
+    print("    no external exporters (the logging team receives nothing yet; see FORWARDING.md)")
     raise SystemExit
 for key in keys:
     cfg = exporters.get(key) or {}
@@ -347,9 +347,9 @@ else
   fi
 fi
 
-# ---- 6. What team B receives ------------------------------------------------------------
+# ---- 6. What the logging team receives ------------------------------------------------------------
 echo ""
-echo "What team B receives"
+echo "What the logging team receives"
 # Extracted from TRACE-FIELDS.md next to this script, so the output can never drift from the doc.
 if [ -f TRACE-FIELDS.md ]; then
   awk '/^## Find fields by what you want to see/{on=1} on && /^## / && $0 !~ /Find fields/{exit} on{print}' TRACE-FIELDS.md

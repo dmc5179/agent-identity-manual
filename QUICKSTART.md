@@ -122,7 +122,7 @@ done by the control plane; skip it.
     step 20's `--check` works).
     Check: `oc get csv -n openshift-logging` shows the `cluster-logging` CSV Succeeded.
 20. **Log forwarding (optional)** ([FORWARDING](FORWARDING.md#log-lines-optional)) — sends the selected containers' log
-    lines to team B; set the `LOG_FWD_*` flags and the `LOG_RECEIVER_OTLP_URL` and `LOG_RECEIVER_HTTP_URL` URLs in
+    lines to the logging team; set the `LOG_FWD_*` flags and the `LOG_RECEIVER_OTLP_URL` and `LOG_RECEIVER_HTTP_URL` URLs in
     `vars.env` first.
     Command: `./render.sh manifests/20-log-forwarder.yaml --check && ./render.sh manifests/20-log-forwarder.yaml --apply`
     Check: `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready, and the

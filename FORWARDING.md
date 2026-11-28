@@ -3,7 +3,7 @@
 > Verified on our lab (OpenShift AI 3.5.2, 2026-11-28): a DSCI exporter to a stand-in OTLP receiver
 > delivered every span of a demo run, and every field received is listed in TRACE-FIELDS.md.
 
-Two teams, one contract: **team A** runs the cluster and sends; **team B** receives and stores.
+Two teams, one contract: **the platform team** runs the cluster and sends; **the logging team** receives and stores.
 What arrives is described field by field in [TRACE-FIELDS.md](TRACE-FIELDS.md).
 
 ## How the traces travel
@@ -12,7 +12,7 @@ What arrives is described field by field in [TRACE-FIELDS.md](TRACE-FIELDS.md).
 |---|---|---|
 | Agents and OGX to the collector | the OpenTelemetry SDK in each pod, sending OTLP to `OTEL_EXPORTER_OTLP_ENDPOINT` | `manifests/08-opentelemetry.yaml` (agents), `manifests/10-ogx.yaml` (OGX) |
 | Collector to storage | OpenShift AI's collector `data-science-collector` in `redhat-ods-monitoring`, writing to OpenShift AI's Tempo | the DSCInitialization, `spec.monitoring.traces` (`manifests/07-observability.yaml`) |
-| Collector to team B | an extra exporter on the same collector | the DSCInitialization, `spec.monitoring.traces.exporters` |
+| Collector to the logging team | an extra exporter on the same collector | the DSCInitialization, `spec.monitoring.traces.exporters` |
 
 Sources: Red Hat OpenShift AI 3.5, *Administer OpenShift AI*, "Enable the observability stack" and
 "View traces in external tracing platforms"; Red Hat build of OpenTelemetry 3.11, *Forwarding
@@ -22,9 +22,9 @@ telemetry*.
 log has none of the fields in TRACE-FIELDS.md. The ClusterLogForwarder sends the log lines as well,
 optionally: see [Log lines (optional)](#log-lines-optional).
 
-## Team A: what to configure
+## Platform team: what to configure
 
-1. Get from team B: the OTLP endpoint URL and how it authenticates.
+1. Get from the logging team: the OTLP endpoint URL and how it authenticates.
 2. Add an exporter to the DSCInitialization. OpenShift AI adds it to the collector's traces
    pipeline; the Tempo export stays as it is.
 
@@ -33,13 +33,13 @@ spec:
   monitoring:
     traces:
       exporters:
-        otlp_http/team-b:
-          endpoint: https://otlp.team-b.example.com:4318   # team B's endpoint; /v1/traces is appended
+        otlp_http/logging-team:
+          endpoint: https://otlp.logging-team.example.com:4318   # the logging team's endpoint; /v1/traces is appended
 ```
 
 ```bash
 oc patch dsci default-dsci --type merge -p \
-  '{"spec":{"monitoring":{"traces":{"exporters":{"otlp_http/team-b":{"endpoint":"https://otlp.team-b.example.com:4318"}}}}}}'
+  '{"spec":{"monitoring":{"traces":{"exporters":{"otlp_http/logging-team":{"endpoint":"https://otlp.logging-team.example.com:4318"}}}}}}'
 ```
 
 3. Check: the collector's traces pipeline lists the exporter, and its log shows no export errors
@@ -48,23 +48,23 @@ oc patch dsci default-dsci --type merge -p \
 ```bash
 oc get opentelemetrycollector data-science-collector -n redhat-ods-monitoring \
   -o jsonpath='{.spec.config.service.pipelines.traces.exporters}'
-oc logs statefulset/data-science-collector-collector -n redhat-ods-monitoring | grep -i team-b
+oc logs statefulset/data-science-collector-collector -n redhat-ods-monitoring | grep -i logging-team
 ```
 
-Team B confirms it sees the trace ID that `./demo-trace.sh` prints.
+The logging team confirms it sees the trace ID that `./demo-trace.sh` prints.
 
 `spec.monitoring.traces.sampleRatio` sets how many requests are traced (unset means all). Lower it
 before production.
 
-## Team B: what to configure
+## Logging team: what to configure
 
 1. Accept **OTLP traces** over HTTPS (port 4318, path `/v1/traces`, protobuf). If you prefer gRPC,
-   say so; team A uses an `otlp_grpc` exporter on port 4317 instead.
-2. Give team A the endpoint and the authentication it needs.
+   say so; the platform team uses an `otlp_grpc` exporter on port 4317 instead.
+2. Give the platform team the endpoint and the authentication it needs.
 3. If your system cannot take OTLP directly, run an OpenTelemetry collector of your own in front of
    it. Red Hat does not support collectors built with third-party exporters.
 
-## What team B gets
+## What the logging team gets
 
 - One trace per user request: the agents, OGX, the model rounds and the MCP tool calls, joined by
   the trace ID. Keycloak spans too, if Keycloak tracing is on.
@@ -80,14 +80,14 @@ the shipped `10-ogx.yaml` turns database spans off).
 ## Log lines (optional)
 
 Steps 19–20 (`manifests/19-logging-operator.yaml`, `manifests/20-log-forwarder.yaml`) add Red Hat
-OpenShift Logging 6.6 and one ClusterLogForwarder `agent-logs`, so team B
+OpenShift Logging 6.6 and one ClusterLogForwarder `agent-logs`, so the logging team
 can also receive **log lines** from the same pods that send the traces. The forwarder only sends;
-there is no LokiStack on the cluster, so team B stores the lines. Turn each source on with a flag
+there is no LokiStack on the cluster, so the logging team stores the lines. Turn each source on with a flag
 in `vars.env`:
 
 | Flag (`vars.env`) | What it sends | Output | How to correlate |
 |---|---|---|---|
-| `LOG_FWD_OGX` | the `ogx` container in `${OGX_NAMESPACE}` | OTLP to `LOG_RECEIVER_OTLP_URL`, for example `https://otlp.team-b.example.com:4318/v1/logs` (Technology Preview) | the structured `TraceId`/`SpanId` fields on the OTel log records that carry them (no regex) |
+| `LOG_FWD_OGX` | the `ogx` container in `${OGX_NAMESPACE}` | OTLP to `LOG_RECEIVER_OTLP_URL`, for example `https://otlp.logging-team.example.com:4318/v1/logs` (Technology Preview) | the structured `TraceId`/`SpanId` fields on the OTel log records that carry them (no regex) |
 | `LOG_FWD_AGENTS` | every container in `${AGENT_NAMESPACE}` except `ogx` (the two namespaces may be the same) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `otelTraceID=<32 hex>` in the message, for Python agents that set `OTEL_PYTHON_LOG_CORRELATION=true` (HTTP records have no structured trace field) |
 | `LOG_FWD_GATEWAYS` | the Gateway API gateway pods in `openshift-ingress` whose names match `LOG_GATEWAY_POD_REGEX` (Envoy access logs, on by default; the router and istiod are dropped) and the `mcp-gateway` containers except `nemo-guardrails` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `x-request-id` |
 | `LOG_FWD_GUARDRAILS` | the `nemo-guardrails` container in `mcp-gateway` (noisy: ~700 lines in minutes) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | no request ID; join by pod and time |
@@ -98,13 +98,13 @@ about half a core per node. On our lab that pushed an OGX pod off the existing w
 cluster autoscaler added a worker. If that is unwanted, lower the request with
 `spec.collector.resources` on the ClusterLogForwarder (Logging 6.6 *Configure*).
 
-Team A:
+Platform team:
 
 1. Set the `LOG_FWD_*` flags and the two `LOG_RECEIVER_*` URLs in `vars.env`, then apply steps 19
    and 20 (see [QUICKSTART.md](QUICKSTART.md)). Check:
    `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready.
 
-Team B:
+Logging team:
 
 1. Accept **OTLP logs** at `/v1/logs` on the OTLP URL (the OGX container only), and **JSON POSTs**
    on the HTTP URL for the rest.
@@ -131,10 +131,10 @@ as JSON and reads `otelTraceID`, or uses `"otelTraceID": "([0-9a-f]{32})"`. A Py
 log format.
 
 To join a log line to its trace, take the trace ID and open that trace in the console's
-**Observe → Traces**, or in team B's own store.
+**Observe → Traces**, or in the logging team's own store.
 
 Verified on our lab 2026-11-28 (Logging 6.6.2): steps 19–20 applied with all flags on. In a few
-minutes team B received openshift-ingress gateway pods 2,915 records, `mcp-gateway` 726 (712 of them
+minutes the logging team received openshift-ingress gateway pods 2,915 records, `mcp-gateway` 726 (712 of them
 from the `nemo-guardrails` container), `kuadrant-system` 318 (Authorino), the agent namespace 10 and
 OGX 647; 16 of the OGX OTLP records carried a structured TraceId, the demo run's trace ID among
 them; the router and istiod were dropped by the pod-name filter.
