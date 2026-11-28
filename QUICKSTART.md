@@ -43,7 +43,7 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 | Zero Trust Workload Identity Manager | 01–03, 12 | the CSV shows Succeeded: `oc get csv -A \| grep zero-trust-workload-identity-manager` |
 | Red Hat build of Keycloak, or an existing Keycloak | 00, 04, 05, 10, 17 | the CSV shows Succeeded: `oc get csv -A \| grep keycloak`; with an existing Keycloak, the issuer answers `/.well-known/openid-configuration` |
 | Red Hat build of Tempo | 07–09 | the CSV shows Succeeded: `oc get csv -A \| grep tempo` |
-| Red Hat build of OpenTelemetry | 08, 10, 12 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
+| Red Hat build of OpenTelemetry ([install](https://docs.redhat.com/en/documentation/red_hat_build_of_opentelemetry/3.11/html-single/installing_red_hat_build_of_opentelemetry/index); configured by 08 and 10, see [FORWARDING](FORWARDING.md)) | 08, 10, 12 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
 | Cluster Observability Operator | 09, 16 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
 | Red Hat Connectivity Link 1.5 with the MCP gateway operator | 11, 14, 15, 17 | the CSVs show Succeeded: `oc get csv -A \| grep -e kuadrant -e mcp` |
 | Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 12, 15, 17 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |

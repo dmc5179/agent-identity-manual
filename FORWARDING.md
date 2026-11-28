@@ -16,6 +16,24 @@ The traces already pass through the Red Hat build of OpenTelemetry collector fro
 `manifests/08-opentelemetry.yaml`. Team A adds a second exporter there (Red Hat build of
 OpenTelemetry 3.11, *Forwarding telemetry*, "Forwarding telemetry data to third-party systems").
 
+How the spans get there: the OpenTelemetry SDK inside each pod exports OTLP to the address in
+`OTEL_EXPORTER_OTLP_ENDPOINT`. For OGX that variable is set in `manifests/10-ogx.yaml`; for the
+agents, the `Instrumentation` in `08` injects it. The supported operator for all of this is the
+Red Hat build of OpenTelemetry (installed before step 8, see QUICKSTART).
+
+### The OpenShift AI alternative, and why this manual does not use it
+
+OpenShift AI 3.5 can run its own collector and Tempo: set `spec.monitoring.traces` in the
+DSCInitialization, and it deploys `data-science-collector` in `redhat-ods-monitoring` (*Administer
+OpenShift AI*, "Enable the observability stack" and "View traces in external tracing platforms").
+Applications are then pointed at that collector, the same `OTEL_EXPORTER_OTLP_ENDPOINT` mechanism
+as above, and `spec.monitoring.traces.exporters` adds external exporters. The gen AI playground's
+**Enable tracing** toggle (Technology Preview) sets the OGX variables for you and sends to MLflow.
+
+This manual keeps its own collector because the operator owns `data-science-collector`'s
+configuration: there is no documented place in the DSCI for the processor that removes fields
+before they reach team B, and the agents' traces need the `agents` Tempo tenant from `07`.
+
 ## Team A: what to configure
 
 1. Get from team B: the OTLP endpoint URL, its CA certificate, and a token or header if it needs one.
