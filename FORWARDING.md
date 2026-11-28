@@ -87,10 +87,16 @@ in `vars.env`:
 
 | Flag (`vars.env`) | What it sends | Output | How to correlate |
 |---|---|---|---|
-| `LOG_FWD_OGX` | the `ogx` container in `${OGX_NAMESPACE}` | OTLP to `LOG_RECEIVER_OTLP_URL`, for example `https://otlp.team-b.example.com:4318/v1/logs` (Technology Preview) | `trace_id=<32 hex>` inside the message text |
-| `LOG_FWD_AGENTS` | every container in `${AGENT_NAMESPACE}` except `ogx` (the two namespaces may be the same) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `trace_id` in the message, for Python agents that set `OTEL_PYTHON_LOG_CORRELATION=true` |
-| `LOG_FWD_GATEWAYS` | the Gateway API gateway pods in `openshift-ingress` whose names match `LOG_GATEWAY_POD_REGEX` (Envoy access logs, on by default; the router is left out) and the MCP gateway pods in `mcp-gateway` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `x-request-id` |
+| `LOG_FWD_OGX` | the `ogx` container in `${OGX_NAMESPACE}` | OTLP to `LOG_RECEIVER_OTLP_URL`, for example `https://otlp.team-b.example.com:4318/v1/logs` (Technology Preview) | the structured `TraceId`/`SpanId` fields on the OTel log records that carry them (no regex) |
+| `LOG_FWD_AGENTS` | every container in `${AGENT_NAMESPACE}` except `ogx` (the two namespaces may be the same) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `otelTraceID=<32 hex>` in the message, for Python agents that set `OTEL_PYTHON_LOG_CORRELATION=true` (HTTP records have no structured trace field) |
+| `LOG_FWD_GATEWAYS` | the Gateway API gateway pods in `openshift-ingress` whose names match `LOG_GATEWAY_POD_REGEX` (Envoy access logs, on by default; the router and istiod are dropped) and the `mcp-gateway` containers except `nemo-guardrails` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | `x-request-id` |
+| `LOG_FWD_GUARDRAILS` | the `nemo-guardrails` container in `mcp-gateway` (noisy: ~700 lines in minutes) | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | no request ID; join by pod and time |
 | `LOG_FWD_KUADRANT` | the Authorino and Limitador pods in `kuadrant-system` | HTTP (JSON) to `LOG_RECEIVER_HTTP_URL` | no request ID; join by pod and time |
+
+Each collector pod (DaemonSet `agent-logs`, one per node) requests 500m CPU and 64Mi memory: plan
+about half a core per node. On our lab that pushed an OGX pod off the existing workers and the
+cluster autoscaler added a worker. If that is unwanted, lower the request with
+`spec.collector.resources` on the ClusterLogForwarder (Logging 6.6 *Configure*).
 
 Team A:
 
@@ -105,21 +111,33 @@ Team B:
 2. Each HTTP record carries the ViaQ fields `kubernetes.namespace_name`, `kubernetes.pod_name`,
    `kubernetes.container_name`, `hostname`, `message`, `level`, `@timestamp` and `log_type`. Each
    OTLP record carries `body`, `timeUnixNano`, `severityText` and `attributes`, plus the `k8s.*`
-   resource attributes (`k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name`, `k8s.node.name`).
+   resource attributes (`k8s.namespace.name`, `k8s.pod.name`, `k8s.container.name`, `k8s.node.name`);
+   the OTel log records that carry trace context also carry structured `TraceId` and `SpanId` fields.
 
-The OGX container writes `trace_id=<32 hex> span_id=<16 hex>` inside the message text:
-`OTEL_PYTHON_LOG_CORRELATION="true"` in `manifests/10-ogx.yaml` turns it on, and a Python agent
-gets the same lines by setting the same variable. Neither log output has a structured trace field,
-so the receiver extracts the IDs from the message with:
+`manifests/10-ogx.yaml` sets two variables on OGX: `OTEL_PYTHON_LOG_CORRELATION="true"` adds the
+trace context to each log record, and `OGX_LOG_FORMAT=json` writes one JSON object per line (OGX's
+default console format wraps at 120 characters and splits the trace fields onto a separate line).
+A request line then looks like:
 
 ```
-trace_id=([0-9a-f]{32}) span_id=([0-9a-f]{16})
+{"event": "10.128.4.28:52696 - \"POST /v1/responses HTTP/1.1\" 200", "level": "info", "logger": "uvicorn.access", "otelSpanID": "0ffe149360c82d81", "otelTraceID": "30a2370ae0eca2b7772e9d5663e6cb1c", "otelTraceSampled": true, "otelServiceName": "ogx", "category": "server", "timestamp": "2026-11-28T19:52:37.041285Z"}
 ```
 
-To join a log line to its trace, take the `trace_id` from the line and open that trace in the
-console's **Observe → Traces**, or in team B's own store.
+Over the OTLP output (`LOG_FWD_OGX`) the records that carry trace context also have structured
+`TraceId` and `SpanId` fields: join on `TraceId`, no parsing needed. The JSON line is the record's
+`body`. The HTTP (ViaQ) output has no structured trace field; there the receiver parses `message`
+as JSON and reads `otelTraceID`, or uses `"otelTraceID": "([0-9a-f]{32})"`. A Python agent that sets
+`OTEL_PYTHON_LOG_CORRELATION=true` writes the same `otelTraceID` and `otelSpanID` fields in its own
+log format.
 
-Not yet tested on our lab.
+To join a log line to its trace, take the trace ID and open that trace in the console's
+**Observe → Traces**, or in team B's own store.
+
+Verified on our lab 2026-11-28 (Logging 6.6.2): steps 18–19 applied with all flags on. In a few
+minutes team B received openshift-ingress gateway pods 2,915 records, `mcp-gateway` 726 (712 of them
+from the `nemo-guardrails` container), `kuadrant-system` 318 (Authorino), the agent namespace 10 and
+OGX 647; 16 of the OGX OTLP records carried a structured TraceId, the demo run's trace ID among
+them; the router and istiod were dropped by the pod-name filter.
 
 Sources: Red Hat OpenShift Logging 6.6, *Integrate* §1.4 (OTLP output) and §2.1–2.2 (HTTP output);
 *Configure* §6.1–6.2 (service account, forwarder) and §9.1 (outputs); *Reference* §1.1 (ViaQ

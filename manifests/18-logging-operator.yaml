@@ -5,7 +5,9 @@
 # Docs: Red Hat OpenShift Logging 6.6 Install 3.3 (openshift-logging Namespace), 4.1 (OperatorGroup
 #   and Subscription on channel stable-6.6).
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/install/index
-# Not yet applied on our lab.
+# Verified on our lab 2026-11-28 (Logging 6.6.2): applied directly (--check fails here: the
+# server-side dry run cannot create objects in the openshift-logging namespace this file creates);
+# the cluster-logging CSV reached Succeeded.
 # Notes:
 #   - This file is separate from 19-log-forwarder.yaml because the ClusterLogForwarder CRD only
 #     exists once this operator is installed.

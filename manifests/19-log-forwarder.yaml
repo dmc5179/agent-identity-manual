@@ -1,18 +1,29 @@
 # Step 19 (OPTIONAL, apply after 18): forward the agent logs to another team's receivers, through
-# one ClusterLogForwarder (Logging 6 API, observability.openshift.io/v1). Four sources, each behind
+# one ClusterLogForwarder (Logging 6 API, observability.openshift.io/v1). Five sources, each behind
 # a LOG_FWD_* flag in vars.env, which render.sh turns into the @if blocks below:
-#   LOG_FWD_OGX       the "ogx" container in ${OGX_NAMESPACE} -> OTLP output (Technology Preview).
-#                     OGX log lines carry trace_id/span_id in the message text (10-ogx.yaml sets
-#                     OTEL_PYTHON_LOG_CORRELATION); neither the HTTP (ViaQ) nor the OTLP log output
-#                     has a structured trace field, so the receiver extracts them from the text:
-#                     trace_id=([0-9a-f]{32}) span_id=([0-9a-f]{16})
-#   LOG_FWD_AGENTS    every other container in ${AGENT_NAMESPACE} ("ogx" is excluded, because
-#                     OGX_NAMESPACE may equal AGENT_NAMESPACE) -> HTTP output
-#   LOG_FWD_GATEWAYS  the RHCL gateway pods in openshift-ingress (Envoy access logs; join them to
-#                     traces by x-request-id) and the MCP gateway pods in mcp-gateway -> HTTP output
-#   LOG_FWD_KUADRANT  the Authorino and Limitador pods in kuadrant-system -> HTTP output
-# The flags are independent. With all four false, render.sh drops the ClusterLogForwarder (an empty
+#   LOG_FWD_OGX          the "ogx" container in ${OGX_NAMESPACE} -> OTLP output (Technology Preview).
+#                        The OTel log records that carry trace context have a structured Trace ID and
+#                        Span ID, so team B joins them to traces by the record's TraceId field, no
+#                        regex (on our lab 16 of 647 OGX records carried them; the demo run's trace
+#                        ID was among them). 10-ogx.yaml sets OGX_LOG_FORMAT=json, so each record
+#                        is one JSON line with "otelTraceID" and "otelSpanID" keys (the default
+#                        console format wraps at 120 characters and splits them off).
+#   LOG_FWD_AGENTS       every other container in ${AGENT_NAMESPACE} ("ogx" is excluded, because
+#                        OGX_NAMESPACE may equal AGENT_NAMESPACE) -> HTTP output
+#   LOG_FWD_GATEWAYS     the RHCL gateway pods in openshift-ingress (Envoy access logs; join them to
+#                        traces by x-request-id) and the mcp-gateway containers except
+#                        nemo-guardrails -> HTTP output
+#   LOG_FWD_GUARDRAILS   the nemo-guardrails container in mcp-gateway (noisy: ~700 lines in minutes
+#                        on our lab) -> HTTP output
+#   LOG_FWD_KUADRANT     the Authorino and Limitador pods in kuadrant-system -> HTTP output
+# The flags are independent. With all five false, render.sh drops the ClusterLogForwarder (an empty
 # pipelines list does not validate) and leaves only the service account and its binding.
+# Trace fields on the HTTP (ViaQ) output: no structured trace field; the receiver parses .message as
+#   JSON (OGX) and reads otelTraceID, or matches "otelTraceID": "([0-9a-f]{32})".
+# Capacity: each collector pod (DaemonSet agent-logs, one per node) requests 500m CPU and 64Mi
+#   memory; on our lab that pushed an OGX pod off the existing workers and the autoscaler added a
+#   worker. Plan ~0.5 vCPU per node, or lower the request with spec.collector.resources on the
+#   ClusterLogForwarder (Logging 6.6 Configure) if half a core per node is too much.
 # Docs: Red Hat OpenShift Logging 6.6 Configure 5.3 (collect-*-logs roles; openshift-* is the
 #   infrastructure log type), 6.1 (grant collector permissions, binding before the CR or the
 #   operator deletes the collector), 6.2 (create the forwarder; status conditions), 7.1-7.2 (input
@@ -22,7 +33,10 @@
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/configure/index
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/integrate/index
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_logging/6.6/html-single/reference/index
-# Not yet applied on our lab.
+# Verified on our lab 2026-11-28 (Logging 6.6.2): applied after 18 with all five flags on; in a few
+#   minutes the HTTP output carried openshift-ingress gateway pods 2,915 records, mcp-gateway 726
+#   (712 from nemo-guardrails), kuadrant-system 318 (Authorino) and the agent namespace 10, and the
+#   OTLP output OGX's 647; the pod-name filter dropped the router and istiod.
 # Notes:
 #   - OTLP output is Technology Preview: the annotation on the forwarder metadata is required for
 #     it to validate (Integrate 1.4; KCS 7134662).
@@ -34,7 +48,8 @@
 #     pipeline therefore forwards every container in openshift-ingress (the OpenShift router
 #     included) and drops the rest of the cluster; narrow on the receiver side.
 #   - The mcp-gateway pods get their own pipeline because a shared drop filter would drop all of
-#     their records (they are not in openshift-ingress).
+#     their records (they are not in openshift-ingress); the nemo-guardrails container there gets
+#     its own flag, input and pipeline (LOG_FWD_GUARDRAILS) because it is noisy.
 #   - The collect-infrastructure-logs binding sits in the LOG_FWD_GATEWAYS block, next to the input
 #     that needs it: the binding must exist before the input type is added, or the operator removes
 #     the collector DaemonSet (Configure 6.1).
@@ -76,7 +91,7 @@ subjects:
     name: log-collector
     namespace: openshift-logging
 # @endif
-# @if LOG_FWD_OGX|LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_KUADRANT
+# @if LOG_FWD_OGX|LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_GUARDRAILS|LOG_FWD_KUADRANT
 ---
 apiVersion: observability.openshift.io/v1
 kind: ClusterLogForwarder
@@ -120,6 +135,17 @@ spec:
       application:
         includes:
           - namespace: mcp-gateway
+        excludes:                            # nemo-guardrails has its own flag and input below
+          - namespace: mcp-gateway
+            container: nemo-guardrails
+    # @endif
+    # @if LOG_FWD_GUARDRAILS
+    - name: guardrails                       # the NeMo guardrails container (noisy: own flag)
+      type: application
+      application:
+        includes:
+          - namespace: mcp-gateway
+            container: nemo-guardrails
     # @endif
     # @if LOG_FWD_KUADRANT
     - name: kuadrant
@@ -135,7 +161,7 @@ spec:
       otlp:
         url: ${LOG_RECEIVER_OTLP_URL}        # full OTLP/HTTP logs URL, e.g. https://otlp.team-b.example.com:4318/v1/logs
     # @endif
-    # @if LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_KUADRANT
+    # @if LOG_FWD_AGENTS|LOG_FWD_GATEWAYS|LOG_FWD_GUARDRAILS|LOG_FWD_KUADRANT
     - name: http-team-b                      # HTTP output, GA; JSON POSTs (Integrate 2.1-2.2)
       type: http
       http:
@@ -182,6 +208,13 @@ spec:
     - name: mcp-gateway-http
       inputRefs:
         - mcp-gateway
+      outputRefs:
+        - http-team-b
+    # @endif
+    # @if LOG_FWD_GUARDRAILS
+    - name: guardrails-http
+      inputRefs:
+        - guardrails
       outputRefs:
         - http-team-b
     # @endif

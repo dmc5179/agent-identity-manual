@@ -107,7 +107,9 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
     Check: `oc get rolebinding playground-second-user-edit -n <playground-namespace>` finds the `edit` binding.
 18. **Logging operator (optional)** — installs Red Hat OpenShift Logging 6.6 in `openshift-logging` (forward only; no
     LokiStack); nothing is sent until step 19.
-    Command: `./render.sh manifests/18-logging-operator.yaml --check && ./render.sh manifests/18-logging-operator.yaml --apply`
+    Command: `./render.sh manifests/18-logging-operator.yaml --apply` (apply directly: `--check` fails here, because
+    the server-side dry run cannot create objects in the `openshift-logging` namespace that this same file creates;
+    step 19's `--check` works).
     Check: `oc get csv -n openshift-logging` shows the `cluster-logging` CSV Succeeded.
 19. **Log forwarding (optional)** ([FORWARDING](FORWARDING.md#log-lines-optional)) — sends the selected containers' log
     lines to team B; set the `LOG_FWD_*` flags and the `LOG_RECEIVER_OTLP_URL` and `LOG_RECEIVER_HTTP_URL` URLs in
