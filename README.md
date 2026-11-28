@@ -10,9 +10,12 @@ Cluster Observability Operator and OpenShift Service Mesh 3. No AutoShift, one o
 for any agents you name, optionally with a real MCP tool call), `show-identity.sh` (one agent pod's identity,
 printed from inside the pod: the projected service account token's claims with the remaining lifetime, the
 SPIFFE workload API socket, the SPIFFE ID, and the pod's service account), `ogx-token.sh` (the Keycloak user
-token with the `ogx-api` audience OGX requires, for the demo's OGX hop), and `demo-run.sh` (the
+token with the `ogx-api` audience OGX requires, for the demo's OGX hop), `demo-run.sh` (the
 whole demo in one command: pre-flight, the agent chain, the contrast run, the OGX hop, and a summary
-with the trace IDs). [TRACE-FORMAT.md](TRACE-FORMAT.md) describes
+with the trace IDs), and `forwarding-check.sh` (what team A sends and team B should expect: where
+traces are stored, the exporters to other teams, the collector's traces pipeline, and recent export
+errors, ending with the field table from [TRACE-FIELDS.md](TRACE-FIELDS.md); see
+[FORWARDING.md](FORWARDING.md)). [TRACE-FORMAT.md](TRACE-FORMAT.md) describes
 the traces on the wire, for a team building alerts or dashboards on them. [TRACE-FIELDS.md](TRACE-FIELDS.md)
 is the short field reference for a team receiving the traces into their own logging or observability
 system. [FORWARDING.md](FORWARDING.md) tells the sending and receiving teams how to configure
