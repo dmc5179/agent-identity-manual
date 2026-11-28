@@ -380,6 +380,25 @@ claims; no token is printed).
 
 ## 8. MCP tools through the MCP gateway
 
+**Connectivity Link 1.5.** One `rhcl-operator` subscription installs everything: a cluster-scoped
+KuadrantControlPlane named `default` deploys the Authorino, Limitador and DNS operators and the
+MCP gateway controller, which have no Subscription or CSV of their own. Do not install Authorino,
+Limitador, DNS or MCP gateway operators separately, and skip the 1.5 doc step that installs a
+separate `mcp-gateway` Subscription. A Kuadrant CR is required (optional
+`spec.observability.enable: true` adds metrics monitors only; create the `kuadrant-system`
+namespace first):
+
+```yaml
+apiVersion: kuadrant.io/v1beta1
+kind: Kuadrant
+metadata:
+  name: kuadrant
+  namespace: kuadrant-system
+spec:
+  observability:
+    enable: true
+```
+
 Red Hat Connectivity Link 1.5 ships the MCP gateway: agents call MCP servers through the cluster
 ingress instead of reaching each server directly, and every call is authenticated with the identity
 work in this guide. `manifests/14-mcp-gateway.yaml` holds tested manifests for all of this as plain objects

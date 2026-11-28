@@ -45,9 +45,16 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 | Red Hat build of Tempo | 07–09 | the CSV shows Succeeded: `oc get csv -A \| grep tempo` |
 | Red Hat build of OpenTelemetry ([install](https://docs.redhat.com/en/documentation/red_hat_build_of_opentelemetry/3.11/html-single/installing_red_hat_build_of_opentelemetry/index); configured by 08 and 10, see [FORWARDING](FORWARDING.md)) | 08, 10, 12 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
 | Cluster Observability Operator | 07, 09, 16 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
-| Red Hat Connectivity Link 1.5 with the MCP gateway operator | 11, 14, 15, 17 | the CSVs show Succeeded: `oc get csv -A \| grep -e kuadrant -e mcp` |
+| Red Hat Connectivity Link 1.5 (one rhcl-operator subscription) | 11, 14, 15, 17 | `oc get csv -n openshift-operators \| grep rhcl-operator` shows Succeeded, `oc get kuadrantcontrolplanes.kuadrant.io default` shows Ready, and `oc get deploy -n openshift-operators mcp-gateway-controller authorino-operator` shows both available; then create the Kuadrant CR (GUIDE) |
 | Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 12, 15, 17 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
 | OpenShift Service Mesh 3 (only for the optional mesh step) | 13 | the CSV shows Succeeded: `oc get csv -A \| grep ossm` |
+
+Connectivity Link 1.5 installs as one `rhcl-operator` subscription. Its cluster-scoped
+KuadrantControlPlane (`default`) then deploys the Authorino, Limitador and DNS operators and the
+MCP gateway controller; these have no Subscription or CSV of their own, so do not install
+Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is required (see
+GUIDE section 8). The 1.5 doc step that installs a separate `mcp-gateway` Subscription is already
+done by the control plane; skip it.
 
 ### Steps 0–22: apply in this order (step N applies file NN)
 

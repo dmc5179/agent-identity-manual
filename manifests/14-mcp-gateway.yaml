@@ -6,7 +6,7 @@
 # for Red Hat OpenShift, and the Red Hat Offline Knowledge Portal MCP server (the two rhokp blocks,
 # OPTIONAL).
 # Prerequisites:
-#   - Connectivity Link 1.5 with the MCP gateway operator, and a Kuadrant CR.
+#   - Connectivity Link 1.5 (rhcl-operator; its KuadrantControlPlane runs the MCP gateway controller) and a Kuadrant CR (GUIDE).
 #   - The MCP server for Red Hat OpenShift installed by Helm first (command below), so its Service
 #     exists when its registration applies.
 #   - Namespaces: openshift-ingress exists on every cluster and openshift-mcp-server comes from the
