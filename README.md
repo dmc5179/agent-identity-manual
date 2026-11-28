@@ -15,7 +15,8 @@ whole demo in one command: pre-flight, the agent chain, the contrast run, the OG
 with the trace IDs). [TRACE-FORMAT.md](TRACE-FORMAT.md) describes
 the traces on the wire, for a team building alerts or dashboards on them. [TRACE-FIELDS.md](TRACE-FIELDS.md)
 is the short field reference for a team receiving the traces into their own logging or observability
-system.
+system. [FORWARDING.md](FORWARDING.md) tells the sending and receiving teams how to configure
+each side to forward those traces, and which fields arrive.
 
 Not perfect, a starting point. Each file says what it does, links the Red Hat doc, and lists the known
 issues that affect it.
