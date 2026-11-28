@@ -1,6 +1,7 @@
 # Sending the agent traces to another team
 
-> Draft: being tested on the lab. The field list follows the captured traces in TRACE-FIELDS.md.
+> Verified on our lab (OpenShift AI 3.5.2, 2026-11-28): a DSCI exporter to a stand-in OTLP receiver
+> delivered every span of a demo run, and every field received is listed in TRACE-FIELDS.md.
 
 Two teams, one contract: **team A** runs the cluster and sends; **team B** receives and stores.
 What arrives is described field by field in [TRACE-FIELDS.md](TRACE-FIELDS.md).
