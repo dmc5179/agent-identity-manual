@@ -229,6 +229,7 @@ FLAG_BY_INPUT = {
     "agents": "LOG_FWD_AGENTS",
     "ingress-gateways": "LOG_FWD_GATEWAYS",
     "mcp-gateway": "LOG_FWD_GATEWAYS",
+    "guardrails": "LOG_FWD_GUARDRAILS",
     "kuadrant": "LOG_FWD_KUADRANT",
 }
 
@@ -316,7 +317,7 @@ if flags_on:
     for n in flags_on:
         print("    %s: on (input %s)" % (FLAG_BY_INPUT[n], n))
 else:
-    print("    (no inputs named ogx, agents, ingress-gateways, mcp-gateway, kuadrant; LOG_FWD_* flags cannot be mapped)")
+    print("    (no inputs named ogx, agents, ingress-gateways, mcp-gateway, guardrails, kuadrant; LOG_FWD_* flags cannot be mapped)")
 PYEOF
 )"
 if ! oc get customresourcedefinitions.apiextensions.k8s.io \
