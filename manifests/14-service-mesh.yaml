@@ -5,7 +5,7 @@
 #   KB 7147696: an OperatorHub OSSM 3 and OCP's Gateway API istiod can coexist on 4.22.
 # Risks on OCP 4.22 (Gateway API, used by RHOAI and MaaS, runs its own istiod in openshift-ingress):
 #   - Don't let OLM upgrade OSSM on its own: installPlanApproval Manual, and check the GatewayClass
-#     still shows CRDsReady after any OSSM change (RHOAIENG-76376). Watch the OrphanedOSSMSubscription alert.
+#     still shows CRDsReady after any OSSM change (RHAI-116153). Watch the OrphanedOSSMSubscription alert.
 #   - Never name this Istio "openshift-gateway" or put it in openshift-ingress.
 #   - ALWAYS set discoverySelectors so this control plane only sees your agent namespaces.
 #   - OSSM 3.5.0 breaks TLS cipher enforcement under the Modern TLS profile (OCPBUGS-138960).

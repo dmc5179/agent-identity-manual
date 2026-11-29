@@ -11,7 +11,7 @@
 #     takes it under spec.workload.overrides.env, as below.
 #   - With auth on, the OGX operator's own /v1/providers calls get 401 (RHAI-54107); check operator logs.
 #   - Don't press the Playground "Configure" button on this server: it replaces OGXServers it did
-#     not create (RHOAIENG-95473).
+#     not create (RHAI-129946).
 #   - If you enable spec.network.externalAccess, also set hostname and a TLS Secret (RHAI-57207).
 #   - OTEL_* env: our lab (2026-11-24) showed the OGX 3.5 image starts exporting from these env vars
 #     alone. A trace span from a real request is still unverified.
@@ -70,9 +70,9 @@ spec:
         - name: OGX_LOG_FORMAT
           value: json
         # PostgreSQL metadata store (required). Create Secret ogx-postgres (key password)
-        # first, from the database credentials file; GUIDE section 4 has the steps.
+        # first, from a prompt; GUIDE section 4 has the steps.
         - name: POSTGRES_HOST
-          value: ${OGX_DB_HOST}          # the RDS endpoint from secrets/ogx-db.env
+          value: ${OGX_DB_HOST}          # the database endpoint set in vars.env (GUIDE section 4)
         - name: POSTGRES_PORT
           value: "5432"
         - name: POSTGRES_DB
@@ -92,8 +92,8 @@ spec:
         # playground set https://maas.<apps domain>/v1 (not a per-model path); requests
         # pick the model with its full MaaS id, for example publishers/llm/models/qwen3-8b
         # (a bare name matches no gateway routing rule).
-        # Mint the API key as a MaaS user (GUIDE section 4; phase 40 mints against a
-        # subscription): MaaS keys expire, at most 90 days on 3.5.2.
+        # Mint the API key as a MaaS user (GUIDE section 4): MaaS keys expire, at
+        # most 90 days on 3.5.2.
         - name: VLLM_URL
           value: https://maas.${APPS_DOMAIN}/v1
         - name: VLLM_API_TOKEN

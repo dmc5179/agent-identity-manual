@@ -2,6 +2,8 @@
 # from agent A, reads user.id from W3C baggage, and tags its span with its own SPIFFE ID.
 # Apply with ./render.sh examples/agent-b-trace-test.yaml --apply: it fills in AGENT_NAMESPACE and
 # TRACING_NAMESPACE from vars.env.
+# If agent B makes MCP tool calls (it is the last agent of the example chain), its view RoleBinding
+# is in manifests/13-example-agent.yaml; without 13, add the same namespace-scoped binding here.
 ---
 apiVersion: v1
 kind: ServiceAccount

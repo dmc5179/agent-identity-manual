@@ -38,6 +38,16 @@ else
   echo "    gateway $url (Host $host) is an in-cluster URL, not reachable from this workstation"
 fi
 
+echo "RHOKP (optional, file 21)"
+if oc get namespace rhokp >/dev/null 2>&1; then
+  chk "rhokp-server Ready (readiness passes only when the portal core has documents)" \
+    "oc get pods -n rhokp -l app.kubernetes.io/name=rhokp-server -o jsonpath='{.items[*].status.conditions[?(@.type==\"Ready\")].status}' | grep -q True"
+  chk "rhokp-mcp deployment has a ready replica" \
+    "oc get deploy rhokp-mcp -n rhokp -o jsonpath='{.status.readyReplicas}' | grep -q -E '^[1-9]'"
+else
+  echo "    not installed"
+fi
+
 echo "OGX"
 sv=$(oc get ogxservers.ogx.io -A --no-headers 2>/dev/null | awk 'NR==1{print $1, $2}')
 if [ -z "$sv" ]; then

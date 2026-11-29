@@ -11,7 +11,7 @@ kind: ClusterSPIFFEID
 metadata:
   name: agents
 spec:
-  className: zero-trust-workload-identity-manager-spire   # REQUIRED, or ZTWIM silently ignores it (RHOAIENG-100596)
+  className: zero-trust-workload-identity-manager-spire   # REQUIRED, or ZTWIM silently ignores it (RHAI-134027)
   hint: agents
   spiffeIDTemplate: "spiffe://{{ .TrustDomain }}/ns/{{ .PodMeta.Namespace }}/sa/{{ .PodSpec.ServiceAccountName }}"
   namespaceSelector:

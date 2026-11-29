@@ -1,0 +1,106 @@
+# Step 22 (OPTIONAL): OpenShift Lightspeed, the console's AI assistant, wired to your MaaS model
+# and (with 21) to the RHOKP documentation search through the MCP gateway. Apply AFTER 21 when
+# MCP_RHOKP=true: Lightspeed's RAG client retries its connection to RHOKP only a few times at
+# startup and then gives up until the app server restarts, so RHOKP must be Ready first (or restart
+# the app server afterwards, below).
+# Prerequisites:
+#   - MaaS serving a model (a baseline item: the model answers a prompt and supports tool calling).
+#   - The MCP gateway from 15, with MCP_RHOKP=true and 21 applied, for the documentation tools.
+# Before applying, two Secrets/ConfigMaps that the file does not create (secrets are never in the
+# files):
+#   1. A MaaS API key for Lightspeed, minted as a MaaS user (a member of the maas-users group) and
+#      stored straight into Secret maas-api-key, key apitoken (the name Lightspeed reads, whatever
+#      the provider). <model> is the MaaS model to answer with (06's subscription); MAAS_MODEL_ID in
+#      vars.env must be the same model. expiresIn 2160h = 90 days, the MaaS maximum on 3.5.2: note
+#      the renewal date in your runbook. jq -j keeps the newline out of the key.
+#        curl -sS -X POST "https://maas.$APPS_DOMAIN/maas-api/v1/api-keys" \
+#          -H "Authorization: Bearer $(oc whoami -t)" -H 'Content-Type: application/json' \
+#          -d '{"name":"openshift-lightspeed","expiresIn":"2160h","subscription":"<model>-default"}' \
+#          | jq -j .key \
+#          | oc create secret generic maas-api-key -n openshift-lightspeed --from-file=apitoken=/dev/stdin
+#   2. The cluster ingress CA, which covers the MaaS route certificate (skip if the route uses a
+#      publicly trusted certificate; the extra bundle is harmless either way):
+#        oc get configmap default-ingress-cert -n openshift-config-managed \
+#          -o jsonpath='{.data.ca-bundle\.crt}' > ingress-ca.pem
+#        oc create configmap ingress-ca -n openshift-lightspeed --from-file=ca.crt=ingress-ca.pem
+# Apply, then approve the InstallPlan (Manual approval holds the version at the tested CSV):
+#   ./render.sh manifests/22-lightspeed.yaml --check   then   ./render.sh manifests/22-lightspeed.yaml --apply
+#   oc get installplan -n openshift-lightspeed         # note the plan name for lightspeed-operator
+#   oc patch installplan <name> -n openshift-lightspeed --type merge -p '{"spec":{"approved":true}}'
+#   oc get csv -n openshift-lightspeed                 # wait: Succeeded
+# Check: the Lightspeed panel in the console answers, and a question about OpenShift cites the RHOKP
+# documentation (the answer's sources) when MCP_RHOKP=true.
+# Known issues:
+#   - OLS-4896: when the desktop is in dark mode and the console theme is light, the Lightspeed
+#     button is a blank white box. Use light mode, or the console Dark theme (User Preferences).
+#   - The RAG client gives up after 3 failed starts (it does not retry later): if 21 was not Ready
+#     when this file applied, restart the app server once rhokp-server is Ready:
+#       oc rollout restart deploy -l app.kubernetes.io/part-of=openshift-lightspeed -n openshift-lightspeed
+#   - The MaaS key expires after 90 days: re-run the curl above (the operator does not watch the
+#     Secret, so also nudge it: oc annotate olsconfig cluster -n openshift-lightspeed key-updated="$(date -u +%FT%TZ)" --overwrite).
+# TODO: confirm lightspeed-operator.v2.0.1 is still the current tested CSV on the redhat-operators
+#   catalog image before pinning it here (the draft could not read today's catalog).
+# Docs: OpenShift Lightspeed 2.0, Installing and configuring; MaaS as an OpenAI-compatible provider.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: openshift-lightspeed
+---
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: openshift-lightspeed-og
+  namespace: openshift-lightspeed
+spec:
+  targetNamespaces:
+    - openshift-lightspeed
+---
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: lightspeed-operator
+  namespace: openshift-lightspeed
+spec:
+  channel: stable
+  installPlanApproval: Manual
+  name: lightspeed-operator
+  source: redhat-operators            # your catalog source name on a disconnected cluster
+  sourceNamespace: openshift-marketplace
+  startingCSV: lightspeed-operator.v2.0.1
+---
+apiVersion: ols.openshift.io/v1alpha1
+kind: OLSConfig
+metadata:
+  name: cluster
+spec:
+  llm:
+    providers:
+      - name: maas                    # MaaS is an OpenAI-compatible endpoint with bearer auth
+        type: rhoai_vllm
+        url: https://maas.${APPS_DOMAIN}/v1
+        credentialsSecretRef:
+          name: maas-api-key
+        models:
+          - name: ${MAAS_MODEL_ID}    # the id /maas-api/v1/models lists (see vars.env.example)
+  ols:
+    defaultProvider: maas
+    defaultModel: ${MAAS_MODEL_ID}
+    # Lightspeed trusts the MaaS route certificate through this ConfigMap (created above).
+    additionalCAConfigMapRef:
+      name: ingress-ca
+  # MCPServer is Technology Preview in Lightspeed 2.0; the gate is required for mcpServers.
+  featureGates:
+    - MCPServer
+  mcpServers:
+    - name: mcp-gateway              # anything but openshift: that name is the built-in server
+      # The gateway's in-cluster address, as the playground (18) registers it: no certificate
+      # involved, and the gateway still authenticates the call.
+      url: http://mcp-gateway-openshift-default.openshift-ingress.svc.cluster.local:8080/mcp
+      timeout: 60                    # the CRD default of 5 s is shorter than a documentation search
+      # The signed-in user's own token: every tool call runs with that user's RBAC at the gateway
+      # and the servers behind it.
+      headers:
+        - name: Authorization
+          valueFrom:
+            type: kubernetes

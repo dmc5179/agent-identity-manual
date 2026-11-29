@@ -23,9 +23,10 @@ Put every value in `demo.env`, a copy of `demo.env.example`.
 | Keycloak CLI client | `KEYCLOAK_CLI_CLIENT` | `oc-cli` | Public client, redirect `http://localhost:8080` |
 | Demo user | `DEMO_USER` | `alice` | In the `tracing-viewers` group, so it can see traces in the console; the presenter needs this user's Keycloak password |
 | Two or three agents | `DEMO_AGENTS` | `agents/planner=Planner agents/researcher=Researcher tools/mcp-client=MCP-Client` | `namespace/serviceaccount=Display name`, in call order. The service accounts exist (file `manifests/13-example-agent.yaml`); the SPIFFE ID rule selects their pods |
-| One MCP tool and its arguments | `DEMO_MCP_TOOL`, `DEMO_MCP_ARGS` | `openshift_pods_list_in_namespace`, `{"namespace":"$NS"}` | Registered on the MCP gateway; give the last agent's service account RBAC for the tool. `$NS` becomes the agent namespace |
-| Contrast service account | `DEMO_MCP_CONTRAST` | `agents/demo-no-rbac=No-RBAC` | Create it with no role bindings, so the MCP server refuses its call |
+| One MCP tool and its arguments | `DEMO_MCP_TOOL`, `DEMO_MCP_ARGS` | `openshift_pods_list_in_namespace`, `{"namespace":"$NS"}` | Registered on the MCP gateway; the last agent's service account needs `view` in its namespace (the RoleBinding in `manifests/13-example-agent.yaml` grants it to agent-b, the example chain's last agent; add the same namespace-scoped binding for your own). `$NS` becomes the agent namespace |
+| Contrast service account | `DEMO_MCP_CONTRAST` | `agents/demo-no-rbac=No-RBAC` | Created by `manifests/13-example-agent.yaml` with no role bindings, so the MCP server refuses its call |
 | Guardrail test arguments | `DEMO_MCP_ARGS_GUARDED` | `{"namespace":"$NS","note":"contact alice@example.com"}` | With `manifests/16-nemo-mcp-guardrails.yaml` applied: the last agent repeats the tool call with these arguments and the gateway refuses them (403). Needs `DEMO_MCP_TOOL` |
+| MaaS model | – (a baseline item) | `publishers/llm/models/qwen3-8b` | Served through the MaaS gateway before any step here: it answers a prompt and supports tool calling (vLLM needs `--enable-auto-tool-choice --tool-call-parser ...`). Needed by 10, 18 and the OGX hop. Minting its MaaS keys needs the Authorino serving-cert fix (RHAI-135893) from [GUIDE Troubleshooting](GUIDE.md#troubleshooting) first |
 | OGX URL | `DEMO_OGX_URL` | `http://ogx-service.agents.svc.cluster.local:8321` | `<OGXServer>-service.<namespace>.svc.cluster.local:8321`; the operator names the Service after the OGXServer |
 | OGX model id | `DEMO_OGX_MODEL` | `vllm-inference/publishers/llm/models/qwen3-8b` | OGX prefixes `vllm-inference/` to the MaaS model id |
 | Question for OGX | `DEMO_OGX_PROMPT` | `How many pods are running in the namespace $NS? Use the tool.` | Ask something the MCP tool can answer, so OGX records an `invoke_mcp_tool` span |
@@ -33,7 +34,8 @@ Put every value in `demo.env`, a copy of `demo.env.example`.
 
 ## Build order
 
-Work through this list top to bottom; the file numbers match the apply order. Fill `vars.env` first
+Work through this list top to bottom; the file numbers match the apply order (one exception: 21
+goes before 15 when `MCP_RHOKP=true`). Fill `vars.env` first
 (copy `vars.env.example`), because every `render.sh` command reads it.
 
 ### Before you start: install these operators
@@ -46,7 +48,8 @@ Work through this list top to bottom; the file numbers match the apply order. Fi
 | Red Hat build of OpenTelemetry ([install](https://docs.redhat.com/en/documentation/red_hat_build_of_opentelemetry/3.11/html-single/installing_red_hat_build_of_opentelemetry/index); configured by 08 and 10, see [FORWARDING](FORWARDING.md)) | 08, 10, 13 | the CSV shows Succeeded: `oc get csv -A \| grep opentelemetry` |
 | Cluster Observability Operator | 07, 09, 17 | the CSV shows Succeeded: `oc get csv -A \| grep cluster-observability` |
 | Red Hat Connectivity Link 1.5 (one rhcl-operator subscription) | 11, 12, 15, 16, 18 | `oc get csv -n openshift-operators \| grep rhcl-operator` shows Succeeded, `oc get kuadrantcontrolplanes.kuadrant.io default` shows Ready, and `oc get deploy -n openshift-operators mcp-gateway-controller authorino-operator` shows both available; then create the Kuadrant CR (GUIDE) |
-| Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components | 05, 06, 10, 13, 16, 18 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
+| Red Hat OpenShift AI 3.5 with the TrustyAI, OGX and Models-as-a-Service components, and MaaS serving at least one model (a baseline item: no file here deploys a model) | 05, 06, 10, 13, 16, 18 | the CSV shows Succeeded: `oc get csv -A \| grep rhods`, and the DataScienceCluster lists those components as Managed |
+| OpenShift Lightspeed 2.0 | 22 | the CSV shows Succeeded: `oc get csv -n openshift-lightspeed \| grep lightspeed` (the RHOKP docs server in 21 is plain images, no operator) |
 | OpenShift Service Mesh 3 (only for the optional mesh step) | 14 | the CSV shows Succeeded: `oc get csv -A \| grep ossm` |
 
 Connectivity Link 1.5 installs as one `rhcl-operator` subscription. Its cluster-scoped
@@ -56,7 +59,7 @@ Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is 
 `mcp-gateway` Subscription is already
 done by the control plane; skip it.
 
-### Steps 0–23: apply in this order (step N applies file NN)
+### Steps 0–25: apply files 0–22 in this order (step N applies file NN), then 23–25 run the scripts
 
 0. **Keycloak realm** ([GUIDE 0](GUIDE.md#0-prepare-15-min)) — creates the realm's clients, groups and token mappers that every later step trusts.
    Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`. Import `realm-filled.json` in Keycloak: Realm settings → Action → Partial import (or `kcadm`).
@@ -86,7 +89,7 @@ done by the control plane; skip it.
    Command: `./render.sh manifests/08-opentelemetry.yaml --check && ./render.sh manifests/08-opentelemetry.yaml --apply`
    Check: `oc get instrumentation agents -n $TRACING_NAMESPACE` finds the Instrumentation.
 9. **Traces UI** ([GUIDE 2](GUIDE.md#2-tracing-no-downtime-20-min)) — turns on console Observe → Traces for the Tempo from 07; give readers the `tracing-viewers` group.
-    Command: `./render.sh manifests/09-tracing-ui.yaml --check && ./render.sh manifests/09-tracing-ui.yaml --apply`, then `oc adm groups new tracing-viewers <you>` (a Keycloak group of that name, since the switch has run).
+    Command: `./render.sh manifests/09-tracing-ui.yaml --check && ./render.sh manifests/09-tracing-ui.yaml --apply`, then add your trace readers to the Keycloak group `tracing-viewers` (step 0 creates it; 07's ClusterRoleBinding binds that group. `oc adm groups new` cannot work: the cluster signs in against Keycloak since step 4).
     Check: `oc get uiplugins.observability.openshift.io distributed-tracing -o jsonpath='{.status.conditions[?(@.type=="Available")].status}'` prints True.
 10. **OGX server** ([GUIDE 4](GUIDE.md#4-models-ogx-agents-30-min)) — the model server that accepts only Keycloak tokens and traces to OpenShift AI's collector `data-science-collector`; its database Secret, MaaS key and ingress CA come first (commands in GUIDE 4).
     Command: `./render.sh manifests/10-ogx.yaml --check && ./render.sh manifests/10-ogx.yaml --apply`
@@ -127,11 +130,21 @@ done by the control plane; skip it.
     Command: `./render.sh manifests/20-log-forwarder.yaml --check && ./render.sh manifests/20-log-forwarder.yaml --apply`
     Check: `oc get clusterlogforwarders.observability.openshift.io agent-logs -n openshift-logging` shows Ready, and the
     collector pods run in `openshift-logging`.
-21. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
+21. **RHOKP docs server (optional)** — the Red Hat Offline Knowledge Portal search index and its MCP
+    server (tool names `rhokp_search_portal` and `rhokp_get_document` through the gateway). Needs an
+    RHOKP access key (the Secret command is in the file header) and, in `vars.env`, `MCP_RHOKP=true`.
+    Apply **before step 15** when `MCP_RHOKP=true`: 15's route and registration point at the Service
+    this file creates. The first start indexes for minutes.
+    Command: `./render.sh manifests/21-rhokp.yaml --check && ./render.sh manifests/21-rhokp.yaml --apply`, then the Secret command from the header.
+    Check: `oc get pods -n rhokp` shows `rhokp-server` Running and Ready (its readiness probe passes only when the portal core has documents), and `rhokp-mcp` pods Running.
+22. **Lightspeed (optional)** — the console AI assistant, answered by your MaaS model and, through the MCP gateway, by the RHOKP documentation. Apply after 21 (its RAG client gives up if RHOKP was not up at startup; the header says how to recover).
+    Command: the MaaS-key curl and the ingress CA ConfigMap from the file header first, then `./render.sh manifests/22-lightspeed.yaml --check && ./render.sh manifests/22-lightspeed.yaml --apply`, then approve the InstallPlan (Manual approval).
+    Check: the Lightspeed panel in the console answers, and a question about OpenShift cites the RHOKP documentation.
+23. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
     Command: `./verify.sh`
-22. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
+24. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
     Command: `./demo-run.sh --dry-run`
-23. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
+25. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
     Command: `./demo-run.sh --pause`
 
 ## Run the demo

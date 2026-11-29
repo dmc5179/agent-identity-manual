@@ -1,5 +1,7 @@
 # Step 13: an example agent wired into everything: a SPIFFE identity (CSI socket), OpenTelemetry
-# auto-instrumentation (Instrumentation from 08), and a MaaS-capable service account (06).
+# auto-instrumentation (Instrumentation from 08), a MaaS-capable service account (06), and the RBAC
+# the MCP tool call needs (GUIDE 7: view for agent-b and for OGX's service account) plus the
+# demo-no-rbac contrast account.
 # Replace the image with your agent. Docs: SPIFFE CSI driver and Workload API (OCP 4.22 Security
 #   and compliance, ch. 12); OpenTelemetry Instrumentation (Red Hat build of OpenTelemetry).
 # Verified on our lab 2026-11-24: SVIDs fetched with py-spiffe; with the annotation, a trace showed
@@ -62,5 +64,45 @@ spec:
           csi:
             driver: csi.spiffe.io     # from 02 (SpiffeCSIDriver.pluginName)
             readOnly: true
+---
+# RBAC for the MCP tool call (GUIDE 7): the MCP server for Red Hat OpenShift runs every tool call
+# with the caller's own token, so the caller needs its own RBAC. Namespace-scoped view only, never
+# a ClusterRoleBinding.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: demo-no-rbac                # the contrast account (GUIDE 7): no RoleBindings, ever, so
+  namespace: ${AGENT_NAMESPACE}     # its tool call is refused; do not bind anything to it
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agent-mcp-view
+  namespace: ${AGENT_NAMESPACE}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: agent-b                   # the last agent of the example chain (agent-a -> agent-b),
+    namespace: ${AGENT_NAMESPACE}   # the one that makes the MCP tool call
+---
+# The same view binding for OGX's service account, which the OGX hop needs with --ogx-mcp.
+# OGX_SERVICE_ACCOUNT in vars.env: the name the OGX operator gives the server's pods. Check it with
+#   oc get pods -n ${OGX_NAMESPACE} -o jsonpath='{..serviceAccountName}'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ogx-mcp-view
+  namespace: ${OGX_NAMESPACE}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: ${OGX_SERVICE_ACCOUNT}
+    namespace: ${OGX_NAMESPACE}
 # Check the identity from inside the pod (spire-agent CLI is not in app images; use your SDK), or:
 #   oc get clusterspiffeids.spire.spiffe.io agents -o jsonpath='{.status.stats}'

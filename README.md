@@ -1,8 +1,10 @@
 # Agent identity on OpenShift 4.22 with an external Keycloak: manual YAML
 
-Bare YAML for a cluster where the operators are **installed but not configured**: ZTWIM, Red Hat
-OpenShift AI 3.5 (OGX, MaaS), Connectivity Link 1.5, Red Hat build of OpenTelemetry, Tempo, the
-Cluster Observability Operator and OpenShift Service Mesh 3. No AutoShift, one optional Helm step (the MCP server for Red Hat OpenShift, in 14).
+Bare YAML for a cluster with **OpenShift AI 3.5 serving at least one model through the MaaS gateway**
+(a model that answers a prompt and supports tool calling; no file here deploys a model), and these
+operators installed: ZTWIM, Connectivity Link 1.5, Red Hat build of OpenTelemetry, Tempo, the
+Cluster Observability Operator and OpenShift Service Mesh 3. No AutoShift, one optional Helm step
+(the MCP server for Red Hat OpenShift, in 15).
 
 **Two teams:** the platform team starts at [PLATFORM-TEAM.md](PLATFORM-TEAM.md), the logging team at [LOGGING-TEAM.md](LOGGING-TEAM.md).
 
@@ -47,7 +49,7 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 
 | Step | File | Depends on | Disruptive? |
 |---|---|---|---|
-| 0 | `manifests/00-keycloak-realm-clients.json` (in Keycloak) | – | no |
+| 0 | `manifests/00-keycloak-realm-clients.json` (in Keycloak: clients, groups) | – | no |
 | 1 | `manifests/01-ztwim.yaml` | ZTWIM operator | no |
 | 2 | `manifests/02-spire.yaml` | 01 Ready (trust domain, cluster name) | no |
 | 3 | `manifests/03-agent-spiffe-ids.yaml` | 02 pods Running | no |
@@ -68,6 +70,8 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 18 | `manifests/18-playground-mcp.yaml` (optional) | 15 (MCP gateway); a tool-calling model and a playground in one project | no |
 | 19 | `manifests/19-logging-operator.yaml` (optional) | – (the step installs the Red Hat OpenShift Logging 6.6 operator; no LokiStack) | no |
 | 20 | `manifests/20-log-forwarder.yaml` (optional) | 19 Ready; the `LOG_FWD_*` flags and `LOG_RECEIVER_*` URLs in `vars.env` | no |
+| 21 | `manifests/21-rhokp.yaml` (optional) | an RHOKP access key; apply **before 15** when `MCP_RHOKP=true` | no |
+| 22 | `manifests/22-lightspeed.yaml` (optional) | 21 Ready (RAG client gives up otherwise); the MaaS key Secret and ingress CA ConfigMap from the header; InstallPlan approval | no |
 
 ZTWIM first, then SPIRE, as SPIRE reads the trust domain and cluster name from the ZTWIM resource.
 If you plan to use SPIRE as the Service Mesh CA (14), set `CREATE_ONLY_MODE=true` on the ZTWIM

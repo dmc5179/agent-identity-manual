@@ -8,9 +8,9 @@
 #     later, refresh the copy the auth proxy uses:
 #       oc delete secret kube-auth-proxy-creds -n openshift-ingress
 #       (wait for it to come back) oc rollout restart deployment/kube-auth-proxy -n openshift-ingress
-#   - The doc's Secret names are inconsistent (RHOAIENG-103487); the names below are what worked.
-#   - Keycloak redirect URI must be https://${RHOAI_GATEWAY_HOST}/oauth2/callback (RHOAIENG-103679).
-#   - cookie.refresh must be BELOW Keycloak's access-token lifespan (RHOAIENG-103678): 4m for 5m tokens.
+#   - The doc's Secret names are inconsistent (RHAI-136186); the names below are what worked.
+#   - Keycloak redirect URI must be https://${RHOAI_GATEWAY_HOST}/oauth2/callback (RHAI-136314).
+#   - cookie.refresh must be BELOW Keycloak's access-token lifespan (RHAI-136313): 4m for 5m tokens.
 ---
 # Gateway client secret. Create with:
 #   oc create secret generic keycloak-gateway-client -n openshift-ingress --from-literal=clientSecret=<secret>

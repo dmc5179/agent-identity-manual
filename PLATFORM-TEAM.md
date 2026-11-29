@@ -15,9 +15,9 @@ files in order (step N applies file NN). Things to know first:
 - **Connectivity Link 1.5** is one `rhcl-operator` subscription; it deploys Authorino, Limitador,
   DNS and the MCP gateway controller itself. Step 11 creates the Kuadrant CR. Do not install those
   operators separately.
-- **Lightspeed** on OpenShift 4.22 with Lightspeed 2.0.1: when the desktop is in dark mode and the
-  console theme is light, its button is a blank white box (OLS-4896). Use light mode or the console
-  Dark theme (User Preferences).
+- **Lightspeed** (step 22): its known issues — the blank button in mixed dark/light themes
+  (OLS-4896) and the RAG client that gives up if RHOKP was not up at startup — are in the header of
+  `manifests/22-lightspeed.yaml`.
 
 ## 2. Send traces to the logging team
 

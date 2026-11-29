@@ -1,0 +1,256 @@
+# Step 21 (OPTIONAL): the Red Hat Offline Knowledge Portal (RHOKP) and its MCP server, for
+# Lightspeed (22) and the MCP gateway (15). Apply this file BEFORE 15 when MCP_RHOKP=true in
+# vars.env: the rhokp HTTPRoute and MCPServerRegistration in 15 point at the rhokp-mcp Service
+# created here, and Lightspeed's RAG client gives up if RHOKP is not up when it starts (22 says so).
+# What it creates: the rhokp namespace, two service accounts, the RHOKP server (the Solr search
+# index and the HTML mirror of Red Hat documentation, solutions, articles, CVEs and errata) and the
+# MCP server ("RHEL Knowledge Bridge") that turns tool calls into RHOKP searches. Tools:
+# search_portal and get_document; the gateway registration in 15 prefixes them rhokp_.
+# The access key: RHOKP without a valid key starts, answers HTTP 200 and serves an empty portal
+# core, so every plain "is it up" check passes while every search returns nothing. The customer
+# supplies their RHOKP access key; the image, its content and the key are licensed for internal
+# use only and must not be shared. Create the Secret (any time before the pod starts; if the file
+# applied first, the pod waits in CreateContainerConfigError and starts on its own once it exists):
+#   read -rsp 'RHOKP access key: ' RHOKP_KEY; echo
+#   printf '%s' "$RHOKP_KEY" | oc create secret generic rhokp-access-key -n rhokp --from-file=ACCESS_KEY=/dev/stdin
+#   unset RHOKP_KEY
+# Apply:
+#   ./render.sh manifests/21-rhokp.yaml --check   then   ./render.sh manifests/21-rhokp.yaml --apply
+# The first start pulls the corpus and indexes for minutes; the startup probe allows 30. The index
+# is rebuilt on every start (an emptyDir does not survive the pod), and one replica with Recreate
+# keeps a rollout from running two indexings at once.
+# No authentication, no TLS, no Route: nothing here exposes either server outside the cluster.
+# NetworkPolicies are not applied; if the cluster is shared, add a default-deny and admit only the
+# MCP server's callers (openshift-ingress, mcp-gateway) and Solr from rhokp-mcp.
+# Images are pinned by digest (a disconnected mirror serves digests, and a tag moves weekly).
+# Docs: Lightspeed with an offline knowledge portal; the MCP server's README in the RHOKP delivery.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rhokp
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rhokp-server
+  namespace: rhokp
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: rhokp-mcp
+  namespace: rhokp
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rhokp-server
+  namespace: rhokp
+  labels:
+    app.kubernetes.io/name: rhokp-server
+    app.kubernetes.io/part-of: rhokp-mcp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rhokp-server
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rhokp-server
+        app.kubernetes.io/part-of: rhokp-mcp
+    spec:
+      serviceAccountName: rhokp-server
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rhokp
+          image: registry.redhat.io/offline-knowledge-portal/rhokp-rhel9@sha256:1ac156d35e14315011687c3740443e07d66c8d7d5be6839920cb2af7d8c65ce1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SOLR_JETTY_HOST
+              value: 0.0.0.0
+            - name: ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: rhokp-access-key
+                  key: ACCESS_KEY
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: solr
+              containerPort: 8983
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          # Startup and readiness ask the same question: does the portal core (the one the MCP
+          # server queries) hold at least one document? An exec probe, because the answer is in
+          # the response body and an HTTP probe passes on any 200.
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  curl -sf --max-time 8
+                  'http://127.0.0.1:8983/solr/portal/select?q=*:*&rows=0&wt=json&indent=false'
+                  | grep -Eq '"numFound": ?[1-9]'
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  curl -sf --max-time 8
+                  'http://127.0.0.1:8983/solr/portal/select?q=*:*&rows=0&wt=json&indent=false'
+                  | grep -Eq '"numFound": ?[1-9]'
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          # Liveness is only "Solr answers": restarting would throw the index away, so an empty
+          # core must not trigger it.
+          livenessProbe:
+            tcpSocket:
+              port: solr
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: '1'
+              memory: 2Gi
+              ephemeral-storage: 20Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: solr-data
+              mountPath: /var/solr/data
+      volumes:
+        - name: solr-data
+          emptyDir:
+            sizeLimit: 75Gi
+---
+# 8080 is the HTML mirror get_document reads section anchors from; 8983 is Solr, which the MCP
+# server queries. No Route: neither server is meant to be reachable from outside the cluster.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rhokp-server
+  namespace: rhokp
+  labels:
+    app.kubernetes.io/name: rhokp-server
+    app.kubernetes.io/part-of: rhokp-mcp
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rhokp-server
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+    - name: solr
+      port: 8983
+      targetPort: 8983
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rhokp-mcp
+  namespace: rhokp
+  labels:
+    app.kubernetes.io/name: rhokp-mcp
+    app.kubernetes.io/part-of: rhokp-mcp
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rhokp-mcp
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rhokp-mcp
+        app.kubernetes.io/part-of: rhokp-mcp
+    spec:
+      serviceAccountName: rhokp-mcp
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rhokp-mcp
+          image: registry.redhat.io/rhel-cla/rhel-knowledge-bridge-rhel10@sha256:99fd47d068c6b99db3068a7276c80e1d0bf98d3a1e908cae2d23b2b4571f7086
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MCP_TRANSPORT
+              value: streamable-http
+            - name: MCP_SOLR_URL
+              value: http://rhokp-server.rhokp.svc.cluster.local:8983
+            - name: MCP_LOG_LEVEL
+              value: INFO
+          ports:
+            - name: mcp
+              containerPort: 8000
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: mcp
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: mcp
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rhokp-mcp
+  namespace: rhokp
+  labels:
+    app.kubernetes.io/name: rhokp-mcp
+    app.kubernetes.io/part-of: rhokp-mcp
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rhokp-mcp
+  ports:
+    - name: mcp
+      port: 8000
+      targetPort: 8000
+      protocol: TCP

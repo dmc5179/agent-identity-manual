@@ -3,9 +3,10 @@
 Goal: every agent has a workload identity (SPIFFE, from ZTWIM), every person signs in with Keycloak,
 and one trace shows **user → agent → agent → OGX/model** with both identities on each hop.
 
-Assumes OpenShift 4.22 with these operators **installed but not configured**: ZTWIM, OpenShift AI 3.5
-(OGX, MaaS), Connectivity Link 1.5, Red Hat build of OpenTelemetry, Tempo, Cluster Observability
-Operator, and (optional) Service Mesh 3. Details, doc links and known issues are in the comments of each YAML file.
+Assumes OpenShift 4.22 with **OpenShift AI 3.5 serving at least one model through the MaaS gateway**
+(a model that answers a prompt and supports tool calling; no file here deploys a model), and these
+operators installed: ZTWIM, Connectivity Link 1.5, Red Hat build of OpenTelemetry, Tempo, Cluster
+Observability Operator, and (optional) Service Mesh 3. Details, doc links and known issues are in the comments of each YAML file.
 
 ## 0. Prepare (15 min)
 
@@ -18,8 +19,34 @@ chmod +x render.sh verify.sh trace-query.sh
   and import `realm-filled.json` (Realm settings → Action → Partial import), then note
   the console and gateway client secrets.
 - **Decide the trust domain now.** It cannot be changed later without rebuilding SPIRE.
-- **FIPS cluster?** ZTWIM is not supported there (KB 7144070). Stop and raise it.
 - Every step: `./render.sh FILE --check` first, then `./render.sh FILE --apply`.
+
+### On a FIPS cluster
+
+Red Hat does not support ZTWIM on a FIPS cluster (KB 7144070). "Not supported" means no Red Hat
+support there, not that it is blocked: whether it would install and run is untested (RFE-9293).
+Raise it before you plan the demo around agent SPIFFE identities.
+
+Without ZTWIM there is no SPIFFE. What still works (it authenticates people and service accounts,
+never SPIFFE):
+
+- Keycloak sign-in for the console, `oc` and the RHOAI dashboard (04, 05; RHBK in FIPS mode is
+  unverified), MaaS (06) and the OGX hop with Keycloak tokens (10), and traces with `user.id` (07–09).
+- The MCP gateway authenticating agents by their **service account token** through TokenReview, and
+  the MCP server for Red Hat OpenShift applying each account's own RBAC (15): the allowed and
+  refused contrast still works. This is the one check the platform itself enforces.
+- Guardrails (16), dashboards (17), the playground's two-user demo (18), log forwarding (19, 20),
+  and Lightspeed with RHOKP (21, 22).
+
+What does not work:
+
+- SPIFFE IDs and X.509/JWT SVIDs (01–03), the AuthPolicy that accepts a JWT-SVID (12), SPIRE as the
+  mesh CA (14), and the CSI volume in 13 (a pod that mounts `csi.spiffe.io` without the driver does
+  not start).
+- `show-identity.sh`'s SPIFFE part, and `demo-trace.sh` and `demo-run.sh` as they are: every hop pod
+  mounts the CSI volume and the hop script fetches an X.509 SVID, so the agent chain, the contrast
+  and the OGX hop all fail.
+- The "which agent" span label drops to the service account name, with no `spiffe.id` on spans.
 
 ## 1. Workload identity (no downtime, ~15 min)
 
@@ -44,13 +71,15 @@ oc get tempomonolithics.tempo.grafana.com data-science-tempomonolithic -n redhat
 ./render.sh manifests/08-opentelemetry.yaml --check && ./render.sh manifests/08-opentelemetry.yaml --apply
 oc get instrumentation agents -n "$TRACING_NAMESPACE"        # the Instrumentation is there
 oc apply -f manifests/09-tracing-ui.yaml                     # console: Observe -> Traces
-oc adm groups new tracing-viewers <you>            # or a Keycloak group of that name after step 3
+# trace readers: add them to the Keycloak group tracing-viewers (00 creates it; 07's
+# ClusterRoleBinding binds that group). oc adm groups new cannot work: the cluster
+# signs in against Keycloak once step 3 (04) has run.
 ```
 
 Traces go to OpenShift AI's own observability stack, not a separate tracing install: the DSCInitialization
 patch in 07 turns on `spec.monitoring.traces`, which deploys the collector `data-science-collector` and the
 Tempo store `data-science-tempomonolithic` in `redhat-ods-monitoring`, and the agents (08) send OTLP to that
-collector through the Instrumentation in `$TRACING_NAMESPACE`. Known issue RHOAIENG-68229 (RHAI-110509): the
+collector through the Instrumentation in `$TRACING_NAMESPACE`. Known issue RHAI-110509 (RHAI-110509): the
 collector cannot write to its own Tempo until the `tempo-ods-traces-writer` ClusterRole from 07 is applied, so
 apply 07 in full; without the workaround every span is dropped with `PermissionDenied`. Production storage
 (s3 or gcs instead of the pv used here) and the doc links are in the 07 header.
@@ -144,23 +173,80 @@ vi manifests/06-maas-access.yaml                             # set <model> and <
 ./render.sh manifests/06-maas-access.yaml --apply            # Keycloak group + agent service accounts
 ```
 
-OGX needs its database, its MaaS key and the ingress CA before manifests/10-ogx.yaml applies. This is the
-order the live run of 2026-11-27 used; the pod went Ready about 1 minute after apply once the
-database worked:
+OGX needs its database, its MaaS key and the ingress CA before manifests/10-ogx.yaml applies. The
+pod went Ready about 1 minute after apply on the live run of 2026-11-27, once the database worked.
+
+**Before 10: OGX's database.** OGX's default `rh` distribution keeps its metadata in PostgreSQL 15
+or later, reachable from the cluster: a login role `ogx` that owns a database `ogx` (OGX runs its
+own schema migrations in it on first start). Any PostgreSQL server works; the rebuild used the MaaS
+RDS instance. Run this SQL once, as a PostgreSQL administrator (it is idempotent):
+
+```sql
+DO $do$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'ogx') THEN
+        CREATE ROLE ogx LOGIN;
+    END IF;
+END $do$;
+ALTER ROLE ogx LOGIN PASSWORD '<ogx-password>';
+-- PostgreSQL 16 (RDS): CREATE DATABASE ... OWNER needs the creator to SET ROLE to the owner, and
+-- the master user is not a true superuser. Membership gives it:
+GRANT ogx TO CURRENT_USER;
+SELECT 'CREATE DATABASE ogx OWNER ogx' WHERE NOT EXISTS
+  (SELECT FROM pg_catalog.pg_database WHERE datname = 'ogx')\gexec
+```
+
+Choose `<ogx-password>` with no quotes or backslashes (it is inlined in single-quoted SQL). Then
+create the Secret `ogx-postgres` that 10 reads (key `password`), from a prompt so the password is
+never a literal on the command line:
 
 ```bash
-scripts/ogx-database.sh create                     # cluster repository: role ogx + database ogx on
-                                                   # the RDS instance; writes secrets/ogx-db.env
-scripts/ogx-database.sh secret < secrets/ogx-db.env   # applies Secret ogx-postgres (OGX namespace)
-# Mint the OGX MaaS key as a MaaS user (the scripts/maas-user.sh flow in the cluster repository)
-# into Secret ogx-maas-key, key apikey: MaaS keys expire, at most 90 days on 3.5.2.
+read -rsp 'Password for the ogx role: ' OGX_DB_PW; echo
+printf '%s' "$OGX_DB_PW" | oc create secret generic ogx-postgres -n "$OGX_NAMESPACE" --from-file=password=/dev/stdin
+unset OGX_DB_PW
+```
+
+If your workstation cannot reach the database server (the MaaS RDS instance is private), run the
+SQL from a one-shot pod in the cluster instead: the admin password travels in a temporary Secret
+that psql reads as `PGPASSWORD`, the SQL goes to the pod on stdin, and you delete the Secret after.
+
+```bash
+SQL=$(mktemp)               # private temp file (mode 600), outside any repository
+vi "$SQL"                   # the SQL above, with the ogx password on the ALTER ROLE line
+read -rp 'PostgreSQL admin user: ' ADMIN_USER
+read -rsp 'PostgreSQL admin password: ' ADMIN_PW; echo
+printf '%s' "$ADMIN_PW" | oc create secret generic ogx-db-bootstrap -n "$OGX_NAMESPACE" --from-file=PGPASSWORD=/dev/stdin
+unset ADMIN_PW
+oc run ogx-db-bootstrap -n "$OGX_NAMESPACE" --rm -i --quiet --restart=Never \
+  --image=registry.redhat.io/rhel9/postgresql-16 \
+  --overrides="{\"spec\":{\"containers\":[{\"name\":\"psql\",\"command\":[\"/bin/bash\",\"-c\"],\"args\":[\"psql 'sslmode=require host=${OGX_DB_HOST} user=${ADMIN_USER} dbname=postgres' -v ON_ERROR_STOP=1 -X\"],\"envFrom\":[{\"secretRef\":{\"name\":\"ogx-db-bootstrap\"}}]}]}}" \
+  < "$SQL"
+oc delete secret ogx-db-bootstrap -n "$OGX_NAMESPACE"
+rm -f "$SQL"
+```
+
+If the pod prints nothing and exits 0 without creating the role, run it again: `oc run -i` can drop
+input sent before it attaches. The temp file carries the ogx password; the last line removes it.
+
+**Before 10: the OGX MaaS key.** Mint it as a MaaS user (a member of the `maas-users` group) and
+store it straight into Secret `ogx-maas-key`, key `apikey`. `<model>` is the MaaS model OGX calls
+(06's subscription). `expiresIn` 2160h = 90 days, the MaaS maximum on 3.5.2: note the renewal date
+in your runbook. `jq -j` keeps the newline out of the key.
+
+```bash
+curl -sS -X POST "https://maas.$APPS_DOMAIN/maas-api/v1/api-keys" \
+  -H "Authorization: Bearer $(oc whoami -t)" -H 'Content-Type: application/json' \
+  -d '{"name":"ogx","expiresIn":"2160h","subscription":"<model>-default"}' | jq -j .key \
+  | oc create secret generic ogx-maas-key -n "$OGX_NAMESPACE" --from-file=apikey=/dev/stdin
+```
+
+```bash
 oc get configmap default-ingress-cert -n openshift-config-managed \
   -o jsonpath='{.data.ca-bundle\.crt}' > ingress-ca.pem   # the cluster ingress CA covers the MaaS
                                                   # and Keycloak routes (manifests/10-ogx.yaml trusts it)
 oc create configmap ingress-ca -n "$OGX_NAMESPACE" --from-file=ca.crt=ingress-ca.pem
 oc label configmap ingress-ca -n "$OGX_NAMESPACE" ogx.io/watch=true   # without the label the
                                                 # operator never reads the ConfigMap
-vi vars.env                                        # OGX_DB_HOST: the endpoint in secrets/ogx-db.env
+vi vars.env                                        # OGX_DB_HOST: the database endpoint from before
 ./render.sh manifests/10-ogx.yaml --check
 ./render.sh manifests/10-ogx.yaml --apply                    # wait for the OGXServer to go Ready (~1 min)
 ./render.sh manifests/13-example-agent.yaml --apply          # replace the image with your agent
@@ -255,10 +341,12 @@ and the step is skipped. `$NS` in the arguments becomes the agent's namespace.
 
 **Contrast step.** `--mcp-contrast namespace/serviceaccount=Name` (or `DEMO_MCP_CONTRAST`) adds one
 more hop after the last agent, run as that service account, which makes the same tool call with the
-same arguments. Make that account with no permissions, so the refusal is the point:
+same arguments. The contrast account is part of the manifest: `manifests/13-example-agent.yaml`
+creates ServiceAccount `demo-no-rbac` in `${AGENT_NAMESPACE}`, deliberately with no RoleBindings, so
+the refusal is the point:
 
 ```bash
-oc create sa demo-no-rbac -n agents    # no RoleBindings: the account has no permissions
+oc get sa demo-no-rbac -n "$AGENT_NAMESPACE"      # from manifests/13-example-agent.yaml
 ```
 
 The MCP server runs each tool with the caller's own token, so the account without RBAC is refused
@@ -307,7 +395,8 @@ audience. Pass the token through `DEMO_OGX_TOKEN`; it is never printed. Without 
 the request with 401 and the span shows the refusal, which is a useful negative case. `--ogx-mcp`
 (`DEMO_OGX_MCP=1`) hands OGX the MCP gateway as a tool server, so OGX produces `list_mcp_tools` and
 `invoke_mcp_tool` spans in the same trace — a prompt that needs no tool produces `list_mcp_tools`
-only; OGX's service account then needs the gateway RBAC the agents have. The tools entry the
+only; OGX's service account then needs the gateway RBAC the agents have (the `ogx-mcp-view`
+RoleBinding in 13 grants it, once its service account name is filled in — the file says how to find it). The tools entry the
 script builds follows what OGX accepts: the gateway credentials go in `authorization` (the bare
 token), an `Authorization` key under `headers` is rejected with 400, and without credentials the
 gateway answers 401 and OGX passes the refusal on. `server_url` must be the gateway's public https
@@ -479,10 +568,10 @@ the MCP tab means the ConfigMap key is missing or the playground needs reopening
 | Keycloak says "invalid parameter: redirect_url" after `oc login` | The `--callback-port` is not a redirect URI on the CLI client: add `http://localhost:<port>` and `http://localhost:<port>/*` |
 | A second DevWorkspace Operator shows Failed (`InterOperatorGroupOwnerConflict`) | Web Terminal and Dev Spaces were installed in different namespaces. Both depend on the DevWorkspace Operator, so all three must share one namespace (Dev Spaces install guide; KB 6994906). Reinstall Web Terminal in Dev Spaces' namespace (Subscription name must stay `web-terminal`) |
 | Web Terminal stops working after 5 minutes | Its token is not refreshed under external OIDC; reopen it (no fix yet, WTO-660) |
-| MaaS key creation returns 500 | Authorino serving cert (RHOAIENG-103136): annotate its Service after Kuadrant reconciles, restart Authorino |
+| MaaS key creation returns 500 | Authorino serving cert (RHAI-135893): annotate its Service after Kuadrant reconciles, restart Authorino |
 | Dashboard cannot create MaaS keys for Keycloak users | With OpenShift direct authentication (step 3), Gen AI studio → API keys works: tested on RHOAI 3.5.2, 2026-11-25. RHAIRFE-3346 reports it unsupported for external OIDC users; if you hit that, create keys with the MaaS API. An empty 503 from the MaaS gateway shows up here as "unexpected end of JSON input" (see the 503 row) |
 | Every MaaS request returns an empty 503 (`wasm_fail_stream` in the gateway log) | The gateway's Envoy never loaded the Kuadrant Wasm plugin (it fails closed), seen after a restart and on a newly created gateway: `oc rollout restart deployments.apps/maas-default-gateway-openshift-default -n openshift-ingress` |
-| Requests through a Gateway other than MaaS (for example an MCP gateway) with a Kuadrant AuthPolicy all return 500; the Wasm log says "gRPC status code is not OK" | RHOAI turns on TLS for Authorino's gRPC port and patches only the MaaS gateway for it. Add an EnvoyFilter for your Gateway like `maas-default-gateway-authn-ssl` in `openshift-ingress` (RHOAIENG-103137) |
+| Requests through a Gateway other than MaaS (for example an MCP gateway) with a Kuadrant AuthPolicy all return 500; the Wasm log says "gRPC status code is not OK" | RHOAI turns on TLS for Authorino's gRPC port and patches only the MaaS gateway for it. Add an EnvoyFilter for your Gateway like `maas-default-gateway-authn-ssl` in `openshift-ingress` (RHAI-135894) |
 | MCP server registrations NotReady: `no matching mcpgatewayextensions for attached listener` | The public listener and the internal `*.mcp.local` listener do not share the same port; the controller matches registrations to the MCPGatewayExtension by listener port (8) |
 | `tools/call` fails with: `Kagenti MCP Broker does not forward tool calls` | The extension's router EnvoyFilter is missing (the extension is not Ready) or stale after a listener port change: delete it so the controller recreates it (8) |
 | A registered MCP server's tools are missing from `tools/list` for some clients | The gateway partitions tools by MCP protocol version; set `spec.supportedProtocolVersions` on the server's MCPServerRegistration (8) |
@@ -490,8 +579,8 @@ the MCP tab means the ConfigMap key is missing or the playground needs reopening
 | An app shows a login page that never completes after the switch | It uses an OpenShift OAuth client or oauth-proxy; give it its own Keycloak client (3) |
 | OGX pod crash-loops with `storage.backends.*_postgres` errors | The default distribution needs PostgreSQL env (10) |
 | OGX log shows `no pg_hba.conf entry for host ..., no encryption` | RDS sets `rds.force_ssl` and OGX connected in plain text: no env maps to its ssl_mode, so set `PGSSLMODE=require` (10) |
-| `password authentication failed for user ogx` | Can mean the role does not exist (PostgreSQL sends the same message): `ogx-database.sh create` had silently not run its SQL; run it and apply its Secret again (4) |
-| `ogx-database.sh create` fails at `CREATE DATABASE ... OWNER ogx` | On PostgreSQL 16, RDS wants the master user to be a member of role ogx first (4) |
+| `password authentication failed for user ogx` | Can mean the role does not exist (PostgreSQL sends the same message): the §4 bootstrap SQL never ran (or failed silently); run it again and re-create the ogx-postgres Secret from the prompt (4) |
+| The §4 bootstrap SQL fails at `CREATE DATABASE ... OWNER ogx` | On PostgreSQL 16, RDS wants the admin user to be a member of role ogx first: keep `GRANT ogx TO CURRENT_USER` above the CREATE DATABASE line (4) |
 | OGX refuses the MaaS or Keycloak TLS certificate | The ingress CA ConfigMap is missing or unlabeled: create it in the OGX namespace and label it `ogx.io/watch: "true"` (4) |
 | OGX answers 404 "Model '...' not found" for a MaaS model | OGX lists the model as `vllm-inference/<MaaS model id>`: send that full id, not the bare MaaS name (7) |
 | OGX answers 401 "Invalid JWT token" to a Keycloak token | The token lacks the `ogx-api` audience: request it with scope `openid ogx-api` (7) |

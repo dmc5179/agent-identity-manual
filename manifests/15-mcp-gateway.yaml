@@ -15,6 +15,8 @@
 #     exists when its registration applies.
 #   - Namespaces: openshift-ingress exists on every cluster and openshift-mcp-server comes from the
 #     Helm chart; create mcp-gateway (and rhokp, only for the optional docs server) first.
+#   - With MCP_RHOKP=true, apply 21 first: its namespace and the rhokp-mcp Service must exist for the
+#     rhokp HTTPRoute and registration below, and Lightspeed (22) needs RHOKP Ready when it starts.
 # Apply in the order written (gateway, grant, extension, the two NetworkPolicies, the EnvoyFilter,
 # the AuthPolicy, the Route, the gateway HTTPRoute, then each server's HTTPRoute and registration):
 #   ./render.sh manifests/15-mcp-gateway.yaml --check   then   ./render.sh manifests/15-mcp-gateway.yaml --apply

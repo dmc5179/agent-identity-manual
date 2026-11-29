@@ -20,7 +20,7 @@
 # Notes:
 #   - Requires the Cluster Observability Operator, Tempo and Red Hat build of OpenTelemetry operators.
 #   - backend: pv makes a TempoMonolithic (Technology Preview in Tempo); use s3 or gcs in production.
-#   - Known issue RHOAIENG-68229: the collector cannot write to its own Tempo (every span is dropped
+#   - Known issue RHAI-110509: the collector cannot write to its own Tempo (every span is dropped
 #     with "PermissionDenied desc = forbidden"). The first ClusterRole below is the workaround.
 #   - Verified on our lab 2026-11-28: a span sent to data-science-collector is readable through
 #     the Tempo gateway once the workaround is applied.
@@ -30,7 +30,7 @@ kind: Namespace
 metadata:
   name: ${TRACING_NAMESPACE}        # holds the Instrumentation (08) and the trace-reader account
 ---
-# Workaround for RHOAIENG-68229: let OpenShift AI's collector write to its Tempo tenant.
+# Workaround for RHAI-110509: let OpenShift AI's collector write to its Tempo tenant.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
