@@ -40,7 +40,24 @@ Steps 19 and 20 install Logging 6.6 and one ClusterLogForwarder. Set these in `v
 
 Plan about 0.5 vCPU per node for the log collector; on our lab it added a worker.
 
-## 4. Check both sides
+## 4. Run the demo with your own names
+
+Copy `demo.env.example` to `demo.env` and put in your names; `./demo-run.sh` reads it and runs the
+whole demo in one command (`./demo-run.sh --dry-run` shows the plan first).
+
+| Setting | What you put in |
+|---|---|
+| `DEMO_USER` | the user the requests act for (shown as `user.id`) |
+| `DEMO_AGENTS` | your agents in call order, as `namespace/serviceaccount=Name`; the traces carry their real SPIFFE IDs |
+| `DEMO_MCP_TOOL`, `DEMO_MCP_ARGS` | one MCP tool the last agent calls through the MCP gateway (servers are registered in step 15) |
+| `DEMO_MCP_CONTRAST` | a service account with no RBAC, to show a refused call |
+| `DEMO_MCP_ARGS_GUARDED` | arguments the guardrails should block (step 16) |
+| `DEMO_OGX_URL`, `DEMO_OGX_MODEL`, `DEMO_OGX_PROMPT` | the OGX server, the model and your question |
+
+By default each hop runs as a short-lived pod under the agent's service account: the identities are
+real, the agent's work is staged.
+
+## 5. Check both sides
 
 Run `./forwarding-check.sh`. It shows where traces are stored, what goes to the logging team, any
 export errors in the last 15 minutes, the log forwarder's status, and the fields the logging team
