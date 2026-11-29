@@ -11,8 +11,12 @@
 #   0  pre-flight: ./verify.sh (a warning is fine, a failure stops the run), then a
 #      ./demo-trace.sh --dry-run of the plain chain.
 #   1  the agent chain: ./demo-trace.sh as DEMO_USER, with the MCP step when DEMO_MCP_TOOL is set.
+#      When DEMO_ENTRY_URL is set, this step instead sends one request (method DEMO_ENTRY_METHOD,
+#      body DEMO_ENTRY_BODY, pod namespace DEMO_ENTRY_NAMESPACE) into that real agent, so the
+#      agent's own OpenTelemetry spans join the trace.
 #   2  the contrast run: the same chain plus --mcp-contrast, so one trace holds the allowed MCP
-#      call and the refused one. Runs when DEMO_MCP_TOOL and DEMO_MCP_CONTRAST are set.
+#      call and the refused one. Runs when DEMO_MCP_TOOL and DEMO_MCP_CONTRAST are set; skipped
+#      when DEMO_ENTRY_URL is set (the contrast uses probe pods).
 #   3  the OGX hop: ./ogx-token.sh "$DEMO_USER" mints the token (it prompts for the Keycloak
 #      password once; the token stays in an environment variable and is never printed or
 #      written), then ./demo-trace.sh --ogx-url ... [--ogx-mcp], then ./ogx-trace-check.sh
@@ -42,7 +46,7 @@ RUN_DEMO_TRACE="${DEMO_RUN_DEMO_TRACE:-./demo-trace.sh}"
 RUN_OGX_TOKEN="${DEMO_RUN_OGX_TOKEN:-./ogx-token.sh}"
 RUN_OGX_CHECK="${DEMO_RUN_OGX_TRACE_CHECK:-./ogx-trace-check.sh}"
 
-usage() { sed -n '2,34p' "$0"; }
+usage() { sed -n '2,37p' "$0"; }
 
 DRY=0; SKIP_OGX=0; ONLY_STEP=""; PAUSE=0
 while [ $# -gt 0 ]; do
@@ -69,6 +73,10 @@ DEMO_MCP_ARGS="${DEMO_MCP_ARGS:-}"
 DEMO_MCP_CONTRAST="${DEMO_MCP_CONTRAST:-}"
 DEMO_OGX_URL="${DEMO_OGX_URL:-}"
 DEMO_OGX_MCP="${DEMO_OGX_MCP:-1}"
+DEMO_ENTRY_URL="${DEMO_ENTRY_URL:-}"
+DEMO_ENTRY_METHOD="${DEMO_ENTRY_METHOD:-}"
+DEMO_ENTRY_BODY="${DEMO_ENTRY_BODY:-}"
+DEMO_ENTRY_NAMESPACE="${DEMO_ENTRY_NAMESPACE:-}"
 TRACING_NAMESPACE="${TRACING_NAMESPACE:-tracing}"
 OGX_MCP_ENABLED=0
 if [ "$DEMO_OGX_MCP" != "0" ]; then OGX_MCP_ENABLED=1; fi
@@ -91,6 +99,8 @@ PLAN_CONTRAST=0
 if [ -n "$DEMO_MCP_TOOL" ] && [ -n "$DEMO_MCP_CONTRAST" ]; then PLAN_CONTRAST=1; fi
 PLAN_OGX=0
 if [ -n "$DEMO_OGX_URL" ] && [ "$SKIP_OGX" -eq 0 ]; then PLAN_OGX=1; fi
+PLAN_ENTRY=0
+if [ -n "$DEMO_ENTRY_URL" ]; then PLAN_ENTRY=1; fi
 
 if [ "$ONLY_STEP" = "2" ] && [ "$PLAN_CONTRAST" -eq 0 ]; then
   echo "Error: step 2 needs DEMO_MCP_TOOL and DEMO_MCP_CONTRAST in demo.env." >&2
@@ -108,7 +118,9 @@ FAILED=0
 TRACE_ID=""
 trap 'rm -f ${TMP_FILES[@]+"${TMP_FILES[@]}"}' EXIT
 
-if [ "$PLAN_CONTRAST" -eq 0 ]; then
+if [ "$PLAN_ENTRY" -eq 1 ]; then
+  RESULT[2]="skipped (the contrast run uses probe pods: DEMO_ENTRY_URL is set)"
+elif [ "$PLAN_CONTRAST" -eq 0 ]; then
   if [ -z "$DEMO_MCP_TOOL" ]; then RESULT[2]="skipped (DEMO_MCP_TOOL is not set)"
   else RESULT[2]="skipped (DEMO_MCP_CONTRAST is not set)"; fi
 fi
@@ -182,6 +194,25 @@ step0() {
 }
 
 step1() {
+  if [ "$PLAN_ENTRY" -eq 1 ]; then
+    banner 1 "The entry request" \
+      "one request goes to the real agent at $DEMO_ENTRY_URL with traceparent + baggage user.id" \
+      "the agent's own OpenTelemetry spans join this trace"
+    # No --ogx-url/--mcp-contrast pins here: demo-trace.sh itself sets the probe-only hops from
+    # demo.env aside in entry mode, and passing them explicitly would be an error.
+    local -a cmd=(--user "$DEMO_USER" --entry-url "$DEMO_ENTRY_URL")
+    [ -n "$DEMO_ENTRY_METHOD" ] && cmd+=(--entry-method "$DEMO_ENTRY_METHOD")
+    [ -n "$DEMO_ENTRY_BODY" ] && cmd+=(--entry-body "$DEMO_ENTRY_BODY")
+    [ -n "$DEMO_ENTRY_NAMESPACE" ] && cmd+=(--entry-namespace "$DEMO_ENTRY_NAMESPACE")
+    [ "$DRY" -eq 1 ] && cmd+=(--dry-run)
+    if ! run_trace_cmd "$RUN_DEMO_TRACE" "${cmd[@]}"; then
+      echo "The entry request failed." >&2
+      return 1
+    fi
+    note_trace 1
+    mark_ok 1
+    return 0
+  fi
   local -a notices=(
     "each hop is a short-lived pod running as that agent's own service account"
     "every span carries user.id in baggage and the agent's SPIFFE ID"
@@ -202,6 +233,11 @@ step1() {
 }
 
 step2() {
+  if [ "$PLAN_ENTRY" -eq 1 ]; then
+    echo "Step 2 skipped: the contrast run uses probe pods (DEMO_ENTRY_URL is set)."
+    RESULT[2]="skipped (the contrast run uses probe pods: DEMO_ENTRY_URL is set)"
+    return 0
+  fi
   banner 2 "The contrast run" \
     "one trace holds two calls to the same tool: the agent's allowed call and the refusal" \
     "the contrast account has no RBAC, so its span carries mcp.tool.is_error=true"
@@ -271,7 +307,8 @@ print_summary() {
   banner 4 "Summary" "every trace the run produced, and how to open each one in the console"
   printf '%-4s %-14s %-34s %s\n' "Step" "What" "Trace ID" "Result"
   printf '%-4s %-14s %-34s %s\n' "0" "pre-flight" "-" "${RESULT[0]:-not run}"
-  printf '%-4s %-14s %-34s %s\n' "1" "the chain" "${TRACE[1]:--}" "${RESULT[1]:-not run}"
+  what1="the chain"; [ "$PLAN_ENTRY" -eq 1 ] && what1="entry request"
+  printf '%-4s %-14s %-34s %s\n' "1" "$what1" "${TRACE[1]:--}" "${RESULT[1]:-not run}"
   printf '%-4s %-14s %-34s %s\n' "2" "contrast" "${TRACE[2]:--}" "${RESULT[2]:-not run}"
   printf '%-4s %-14s %-34s %s\n' "3" "OGX hop" "${TRACE[3]:--}" "${RESULT[3]:-not run}"
   echo ""

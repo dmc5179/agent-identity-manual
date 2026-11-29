@@ -2,9 +2,13 @@
 # Apply before 18: the playground registers this gateway by its in-cluster address.
 # What it creates: the Gateway with its public and internal listeners, the MCPGatewayExtension, the
 # gateway HTTPRoute, a Kubernetes-token AuthPolicy, the Authorino TLS EnvoyFilter, the public Route,
-# a ReferenceGrant and two NetworkPolicies, plus registrations for two MCP servers: the MCP server
-# for Red Hat OpenShift, and the Red Hat Offline Knowledge Portal MCP server (the two rhokp blocks,
-# OPTIONAL).
+# a ReferenceGrant and two NetworkPolicies, plus registrations for two optional MCP servers: the
+# MCP server for Red Hat OpenShift and the Red Hat Offline Knowledge Portal MCP server (the two
+# rhokp blocks, each behind its MCP_OPENSHIFT / MCP_RHOKP flag in vars.env).
+# Your own MCP servers: set MCP1_* / MCP2_* in vars.env; the agent's tool name is the prefix
+# plus the server's tool name (for example crm_ + list_accounts = crm_list_accounts), which is
+# what DEMO_MCP_TOOL in demo.env names. Turn off MCP_OPENSHIFT and MCP_RHOKP if you do not
+# install those servers.
 # Prerequisites:
 #   - Connectivity Link 1.5 (rhcl-operator; its KuadrantControlPlane runs the MCP gateway controller) and a Kuadrant CR (GUIDE).
 #   - The MCP server for Red Hat OpenShift installed by Helm first (command below), so its Service
@@ -24,6 +28,7 @@
 #   - The docs-server registration sets supportedProtocolVersions because that server answers the
 #     MCP handshake in only one protocol version; without it the gateway hides the server from
 #     clients on the other version.
+# @if MCP_OPENSHIFT
 # The MCP server for Red Hat OpenShift is Technology Preview (OCP 4.22 "AI applications", Helm
 # chart redhat-openshift-mcp-server 0.3.0). Install it read-only, denying Secrets, with no Ingress
 # (the gateway Route below exposes it). The values also bind the release's ServiceAccount to the
@@ -51,6 +56,7 @@
 #     --values openshift-mcp-server-values.yaml
 #   check: every tool runs with the caller's own token, so OpenShift RBAC decides what each caller
 #   may do (GUIDE 8); the view ClusterRoleBinding is the release ServiceAccount's own role.
+# @endif
 # Docs: RHCL 1.5, Register MCP servers and create policies (mcp.kuadrant.io/v1); OCP 4.22
 #   AI applications, MCP server (chart and values).
 ---
@@ -85,8 +91,18 @@ spec:
                 operator: In
                 values:
                   - mcp-gateway
+                  # @if MCP_RHOKP
                   - rhokp
+                  # @endif
+                  # @if MCP_OPENSHIFT
                   - openshift-mcp-server
+                  # @endif
+                  # @if MCP1_ENABLED
+                  - ${MCP1_NAMESPACE}
+                  # @endif
+                  # @if MCP2_ENABLED
+                  - ${MCP2_NAMESPACE}
+                  # @endif
       hostname: '*.mcp.local'
       name: mcp-internal
       port: 8080
@@ -315,6 +331,7 @@ spec:
             type: PathPrefix
             value: /status
       name: status
+# @if MCP_OPENSHIFT
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -360,9 +377,12 @@ spec:
     name: openshift-mcp-mcp
     namespace: openshift-mcp-server
   userSpecificList: Disabled
+# @endif
+# @if MCP_RHOKP
 ---
 # OPTIONAL: the Red Hat Offline Knowledge Portal MCP server (rhokp). Without it installed, skip
-# these last two objects; the rhokp entry in the mcp-internal listener's allowedRoutes is harmless.
+# these two objects; the rhokp entry in the mcp-internal listener's allowedRoutes is behind the
+# same flag.
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -413,3 +433,97 @@ spec:
     name: rhokp-docs-mcp
     namespace: rhokp
   userSpecificList: Disabled
+# @endif
+# Your own MCP servers, slots 1 and 2 (see the header): one HTTPRoute + one MCPServerRegistration
+# per slot, the same shape as openshift-mcp. The route name is MCPn_NAME with "-mcp" appended and
+# the registration's targetRef points at it; MCPn_PATH defaults to /mcp in vars.env.example.
+# @if MCP1_ENABLED
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ${MCP1_NAME}-mcp
+  namespace: ${MCP1_NAMESPACE}
+spec:
+  hostnames:
+    - ${MCP1_NAME}.mcp.local
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: mcp-gateway
+      namespace: openshift-ingress
+      sectionName: mcp-internal
+  rules:
+    - backendRefs:
+        - group: ''
+          kind: Service
+          name: ${MCP1_SERVICE}
+          port: ${MCP1_PORT}
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+---
+apiVersion: mcp.kuadrant.io/v1
+kind: MCPServerRegistration
+metadata:
+  name: ${MCP1_NAME}
+  namespace: ${MCP1_NAMESPACE}
+spec:
+  hint: ${MCP1_HINT}
+  path: ${MCP1_PATH}
+  prefix: ${MCP1_PREFIX}
+  state: Enabled
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: ${MCP1_NAME}-mcp
+    namespace: ${MCP1_NAMESPACE}
+  userSpecificList: Disabled
+# @endif
+# @if MCP2_ENABLED
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ${MCP2_NAME}-mcp
+  namespace: ${MCP2_NAMESPACE}
+spec:
+  hostnames:
+    - ${MCP2_NAME}.mcp.local
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: mcp-gateway
+      namespace: openshift-ingress
+      sectionName: mcp-internal
+  rules:
+    - backendRefs:
+        - group: ''
+          kind: Service
+          name: ${MCP2_SERVICE}
+          port: ${MCP2_PORT}
+          weight: 1
+      matches:
+        - path:
+            type: PathPrefix
+            value: /
+---
+apiVersion: mcp.kuadrant.io/v1
+kind: MCPServerRegistration
+metadata:
+  name: ${MCP2_NAME}
+  namespace: ${MCP2_NAMESPACE}
+spec:
+  hint: ${MCP2_HINT}
+  path: ${MCP2_PATH}
+  prefix: ${MCP2_PREFIX}
+  state: Enabled
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: ${MCP2_NAME}-mcp
+    namespace: ${MCP2_NAMESPACE}
+  userSpecificList: Disabled
+# @endif

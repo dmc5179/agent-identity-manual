@@ -2,7 +2,7 @@
 # show-identity.sh - show one agent pod's identity, from inside the pod.
 #
 #   ./show-identity.sh [namespace/deployment]
-#   ./show-identity.sh                 # first DEMO_AGENTS entry in demo.env, else agent-id-test/agent-a
+#   ./show-identity.sh                 # first DEMO_AGENTS entry in demo.env, else usage (exit 2)
 #
 # Runs `oc exec deploy/<name> -n <ns> -- python3 -I -c '<inline script>'` in the agent pod
 # (image registry.access.redhat.com/ubi9/python-312, see manifests/13-example-agent.yaml) and prints:
@@ -18,8 +18,8 @@
 #   - the pod name and its serviceAccountName (oc get pod ... -o jsonpath).
 #
 # The default target is the first entry of DEMO_AGENTS in demo.env (namespace/serviceaccount=Name),
-# read with sed and never sourced; with no demo.env, agent-id-test/agent-a. TRUST_DOMAIN for the
-# expected ID comes from the environment or vars.env, also read with sed.
+# read with sed and never sourced; with no entry (or no demo.env), print usage and exit 2.
+# TRUST_DOMAIN for the expected ID comes from the environment or vars.env, also read with sed.
 # Needs a working oc login; the script changes nothing in the cluster. IDENTITY_TOKEN_PATH_OVERRIDE
 # redirects the token path, for testing the decoder outside a pod (claims only, still never the token).
 set -euo pipefail
@@ -53,10 +53,11 @@ if [ -z "$target" ] && [ -f demo.env ]; then
               -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/" \
         | awk '{print $1}' | sed 's/=.*//')"
 fi
-[ -n "$target" ] || target="agent-id-test/agent-a"
+# With no argument and no DEMO_AGENTS entry: usage and exit 2 (no hard-coded default).
+[ -n "$target" ] || usage 2
 case "$target" in */*) : ;; *)
     echo "Error: expected namespace/deployment, got: $target" >&2
-    echo "Example: ./show-identity.sh agent-id-test/agent-a" >&2
+    echo "Example: ./show-identity.sh agents/agent-a" >&2
     exit 2 ;;
 esac
 ns="${target%%/*}"

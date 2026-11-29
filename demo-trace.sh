@@ -2,7 +2,7 @@
 # demo-trace.sh - produce a fresh "user -> agent -> agent" trace for the demo.
 #
 #   ./demo-trace.sh [--user alice] [--dry-run] AGENT [AGENT ...]
-#   ./demo-trace.sh [--user alice] --entry-url URL
+#   ./demo-trace.sh [--user alice] --entry-url URL [--entry-method M] [--entry-body JSON] [--entry-namespace NS]
 #   ./demo-trace.sh [--dry-run]              use DEMO_USER and DEMO_AGENTS from demo.env
 #
 # AGENT is namespace/serviceaccount[=display-name], for example:
@@ -18,7 +18,11 @@
 # steps carry demo.simulated=true. DEMO_PACE scales the timing (default 1.0: about 3-5 s per agent).
 #
 # Entry mode (--entry-url): sends one request to a real, instrumented agent with a new trace context
-# and user.id in W3C baggage, so the trace continues through the real agents.
+# and user.id in W3C baggage, so the trace continues through the real agents. --entry-method
+# (DEMO_ENTRY_METHOD, default GET) and --entry-body (DEMO_ENTRY_BODY, a JSON string; "$NS" inside it
+# becomes --entry-namespace's value) shape the request; --entry-namespace (DEMO_ENTRY_NAMESPACE) runs
+# it from a short-lived pod in that namespace instead of the workstation, so cluster-internal Service
+# URLs such as http://agent-b.agents.svc.cluster.local:8080/ resolve.
 #
 # Optional MCP step (--mcp-tool, or DEMO_MCP_TOOL in demo.env): the LAST agent makes one real MCP
 # tools/call through the MCP gateway, authenticated with its own service account token, and records
@@ -56,12 +60,12 @@
 # agent's own token, so OGX produces list_mcp_tools and invoke_mcp_tool spans and the MCP server
 # applies the agent's RBAC. With --ogx-mcp, ask something the tool can answer. The token: OGX with AUTH_ISSUER set (manifests/10-ogx.yaml) accepts only Keycloak tokens
 # carrying the ogx-api audience — the agent's service account token will NOT work. Supply one
-# through DEMO_OGX_TOKEN (scripts/lib-oc-token.sh in rhoai-mass-aws, or your Keycloak token
+# through DEMO_OGX_TOKEN (./ogx-token.sh in this repository, or your Keycloak token
 # endpoint); it is passed to the pod and never printed. Without DEMO_OGX_TOKEN the request goes
 # unauthenticated, which an OGX with auth on refuses with 401 — the span then shows the refusal.
 #
 # demo.env (optional, see demo.env.example): DEMO_USER, DEMO_AGENTS, DEMO_MCP_*, DEMO_OGX_*,
-# IMAGE, OTLP_ENDPOINT. Command-line values win over demo.env.
+# DEMO_ENTRY_*, IMAGE, OTLP_ENDPOINT. Command-line values win over demo.env.
 # --dry-run prints the hops and the pods it would create, and changes nothing.
 #
 # Prints the trace ID, a console link, and (if trace-query.sh works) the chain.
@@ -71,13 +75,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"; [ -f vars.env ] && { set -a; . ./vars.env; set +a; }
 [ -f demo.env ] && { set -a; . ./demo.env; set +a; }
-usage() { sed -n '2,66p' "$0"; }
+usage() { sed -n '2,70p' "$0"; }
 
 USER_ID="${DEMO_USER:-demo-user}"; ENTRY_URL=""; DRY=0; AGENTS=()
+ENTRY_METHOD="${DEMO_ENTRY_METHOD:-GET}"; ENTRY_BODY="${DEMO_ENTRY_BODY:-}"; ENTRY_NAMESPACE="${DEMO_ENTRY_NAMESPACE:-}"
 MCP_TOOL="${DEMO_MCP_TOOL:-}"; MCP_ARGS="${DEMO_MCP_ARGS:-{\}}"; MCP_LIST=""
-MCP_CONTRAST="${DEMO_MCP_CONTRAST:-}"; CONTRAST_STEP=0
-MCP_ARGS_GUARDED="${DEMO_MCP_ARGS_GUARDED:-}"
-OGX_URL="${DEMO_OGX_URL:-}"; OGX_MODEL="${DEMO_OGX_MODEL:-vllm-inference/publishers/llm/models/qwen3-8b}"
+MCP_CONTRAST="${DEMO_MCP_CONTRAST:-}"; CONTRAST_STEP=0; CONTRAST_FLAG=0
+MCP_ARGS_GUARDED="${DEMO_MCP_ARGS_GUARDED:-}"; GUARDED_FLAG=0
+OGX_URL="${DEMO_OGX_URL:-}"; OGX_MODEL="${DEMO_OGX_MODEL:-vllm-inference/publishers/llm/models/qwen3-8b}"; OGX_FLAG=0
 OGX_PROMPT="${DEMO_OGX_PROMPT:-}"; OGX_MCP="${DEMO_OGX_MCP:-0}"; OGX_MCP_FLAG=0; OGX_TOKEN="${DEMO_OGX_TOKEN:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -85,10 +90,13 @@ while [ $# -gt 0 ]; do
     --mcp-tool) MCP_TOOL="$2"; shift 2 ;;
     --mcp-list) MCP_LIST=1; shift ;;
     --mcp-args) MCP_ARGS="$2"; shift 2 ;;
-    --mcp-args-guarded) MCP_ARGS_GUARDED="$2"; shift 2 ;;
-    --mcp-contrast) MCP_CONTRAST="$2"; shift 2 ;;
+    --mcp-args-guarded) MCP_ARGS_GUARDED="$2"; GUARDED_FLAG=1; shift 2 ;;
+    --mcp-contrast) MCP_CONTRAST="$2"; CONTRAST_FLAG=1; shift 2 ;;
     --entry-url) ENTRY_URL="$2"; shift 2 ;;
-    --ogx-url) OGX_URL="$2"; shift 2 ;;
+    --entry-method) ENTRY_METHOD="$2"; shift 2 ;;
+    --entry-body) ENTRY_BODY="$2"; shift 2 ;;
+    --entry-namespace) ENTRY_NAMESPACE="$2"; shift 2 ;;
+    --ogx-url) OGX_URL="$2"; OGX_FLAG=1; shift 2 ;;
     --ogx-model) OGX_MODEL="$2"; shift 2 ;;
     --ogx-prompt) OGX_PROMPT="$2"; shift 2 ;;
     --ogx-mcp) OGX_MCP=1; OGX_MCP_FLAG=1; shift ;;
@@ -98,7 +106,19 @@ while [ $# -gt 0 ]; do
     *) AGENTS+=("$1"); shift ;;
   esac
 done
-if [ -n "$OGX_URL" ] && [ -n "$ENTRY_URL" ]; then echo "--ogx-url does not apply with --entry-url" >&2; exit 2; fi
+if [ -n "$ENTRY_URL" ]; then
+  # The OGX, contrast and guarded hops run from the probe pods; an entry request has none. A value
+  # that came from demo.env is set aside with a note; an explicit flag stays an error.
+  [ "$OGX_FLAG" -eq 1 ] && { echo "--ogx-url does not apply with --entry-url" >&2; exit 2; }
+  [ "$CONTRAST_FLAG" -eq 1 ] && { echo "--mcp-contrast does not apply with --entry-url" >&2; exit 2; }
+  [ "$GUARDED_FLAG" -eq 1 ] && { echo "--mcp-args-guarded does not apply with --entry-url" >&2; exit 2; }
+  [ -n "$OGX_URL" ] && echo "entry mode: ignoring DEMO_OGX_URL (that hop runs from the probe pods)" >&2
+  [ -n "$MCP_CONTRAST" ] && echo "entry mode: ignoring DEMO_MCP_CONTRAST (that hop runs from the probe pods)" >&2
+  [ -n "$MCP_ARGS_GUARDED" ] && echo "entry mode: ignoring DEMO_MCP_ARGS_GUARDED (that hop runs from the probe pods)" >&2
+  OGX_URL=""; MCP_CONTRAST=""; MCP_ARGS_GUARDED=""
+fi
+[ -n "$ENTRY_METHOD" ] || { echo "--entry-method must not be empty" >&2; exit 2; }
+ENTRY_METHOD="${ENTRY_METHOD^^}"
 # DEMO_OGX_MCP from demo.env only matters when there is an OGX hop; an explicit --ogx-mcp
 # without an OGX URL is a mistake.
 if [ "$OGX_MCP" -eq 1 ] && [ -z "$OGX_URL" ]; then
@@ -145,6 +165,14 @@ if [ -n "$MCP_ARGS_GUARDED" ]; then
   python3 -c 'import json,sys; json.loads(sys.argv[1])' "$MCP_ARGS_GUARDED" 2>/dev/null \
     || { echo "--mcp-args-guarded is not valid JSON: $MCP_ARGS_GUARDED" >&2; exit 2; }
 fi
+if [ -n "$ENTRY_BODY" ]; then
+  python3 -c 'import json,sys; json.loads(sys.argv[1])' "$ENTRY_BODY" 2>/dev/null \
+    || { echo "--entry-body is not valid JSON: $ENTRY_BODY" >&2; exit 2; }
+fi
+# "$NS" in the entry body becomes the entry namespace, as in the MCP arguments.
+if [ -n "$ENTRY_NAMESPACE" ]; then ENTRY_BODY="${ENTRY_BODY//\$NS/$ENTRY_NAMESPACE}"; fi
+ENTRY_CT=""
+[ -n "$ENTRY_BODY" ] && ENTRY_CT="application/json"
 DEMO_T0="$(date +%s%N)"; DEMO_PACE="${DEMO_PACE:-1.0}"
 
 # One hop: read context from env, open a span as this agent, print the context for the next hop.
@@ -390,6 +418,21 @@ PY
 
 TRACEPARENT=""; BAGGAGE=""; TRACE_ID=""
 
+# Entry mode with a namespace: the shell the entry pod runs (headers and body arrive as env, never
+# on a command line; the body goes through a file so nothing but the URL is an argument).
+read -r -d '' ENTRY_RUN <<'RUN' || true
+set -u
+[ -n "${ENTRY_BODY:-}" ] && printf %s "$ENTRY_BODY" > /tmp/entry-req
+args=(-X "$ENTRY_METHOD" -H "traceparent: $TRACEPARENT" -H "baggage: $BAGGAGE")
+[ -n "${ENTRY_CT:-}" ] && args+=(-H "content-type: $ENTRY_CT")
+[ -n "${ENTRY_BODY:-}" ] && args+=(--data-binary @/tmp/entry-req)
+code="$(curl -sk -o /tmp/entry-resp -w '%{http_code}' "${args[@]}" "$ENTRY_URL")"; rc=$?
+echo "DEMO_HTTP_CODE=$code"
+echo "DEMO_CURL_RC=$rc"
+[ -s /tmp/entry-resp ] && cat /tmp/entry-resp
+exit "$rc"
+RUN
+
 # The timeline: one JSON plan per hop (offsets in seconds from DEMO_T0). Built from the last agent
 # back, because each agent's "call" step has to last as long as the next agent's whole span.
 plan_hops() {
@@ -442,12 +485,21 @@ for x in plans:
 
 if [ $DRY -eq 1 ]; then
   echo "Dry run: user.id=$USER_ID  collector=$OTLP  image=$IMAGE"
-  [ -n "$MCP_TOOL" ] && echo "  MCP: the last agent calls $MCP_TOOL $MCP_ARGS via $MCP_URL (Host $MCP_HOST)"
-  [ -n "$MCP_ARGS_GUARDED" ] && echo "  MCP guarded: the last agent calls $MCP_TOOL $MCP_ARGS_GUARDED again — HTTP 403 (blocked by guardrails) is the expected result"
+  [ -z "$ENTRY_URL" ] && [ -n "$MCP_TOOL" ] && echo "  MCP: the last agent calls $MCP_TOOL $MCP_ARGS via $MCP_URL (Host $MCP_HOST)"
+  [ -z "$ENTRY_URL" ] && [ -n "$MCP_ARGS_GUARDED" ] && echo "  MCP guarded: the last agent calls $MCP_TOOL $MCP_ARGS_GUARDED again — HTTP 403 (blocked by guardrails) is the expected result"
   [ -n "$OGX_URL" ] && [ -n "$OGX_PROMPT" ] && echo "  OGX prompt: $OGX_PROMPT"
   [ -n "$OGX_URL" ] && echo "  OGX: the last agent POSTs $OGX_URL/v1/responses (model $OGX_MODEL$([ "$OGX_MCP" -eq 1 ] && echo ", MCP tool server https://$MCP_HOST/mcp"), token $([ -n "$OGX_TOKEN" ] && echo present || echo "MISSING — an OGX with AUTH_ISSUER set will refuse with 401"))"
   [ -n "$MCP_LIST" ] && { echo "  would list the MCP gateway's tools as the first agent's service account via $MCP_URL (Host $MCP_HOST)"; exit 0; }
-  if [ -n "$ENTRY_URL" ]; then echo "  would call $ENTRY_URL with traceparent + baggage user.id=$USER_ID"; exit 0; fi
+  if [ -n "$ENTRY_URL" ]; then
+    etrace="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"; espan="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
+    echo "  would send $ENTRY_METHOD $ENTRY_URL"
+    echo "  from: $([ -n "$ENTRY_NAMESPACE" ] && echo "short-lived pod demo-entry-${RUN_ID} in namespace $ENTRY_NAMESPACE" || echo "the workstation")"
+    echo "  headers: traceparent: 00-${etrace}-${espan}-01"
+    echo "           baggage: user.id=${USER_ID}"
+    [ -n "$ENTRY_CT" ] && echo "           content-type: ${ENTRY_CT}"
+    [ -n "$ENTRY_BODY" ] && echo "  body: ${ENTRY_BODY}"
+    exit 0
+  fi
   step=0
   for a in "${AGENTS[@]}"; do
     step=$((step + 1)); spec="${a%%=*}"; disp="${a#*=}"; [ "$disp" = "$a" ] && disp="${spec#*/}"
@@ -462,9 +514,53 @@ fi
 
 if [ -n "$ENTRY_URL" ]; then
   TRACE_ID="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"; SPAN_ID="$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
-  echo "==> Calling $ENTRY_URL as user $USER_ID"
-  curl -sk -o /dev/null -w "    HTTP %{http_code}\n" -H "traceparent: 00-${TRACE_ID}-${SPAN_ID}-01" \
-    -H "baggage: user.id=${USER_ID}" "$ENTRY_URL"
+  if [ -n "$ENTRY_NAMESPACE" ]; then
+    echo "==> Calling $ENTRY_URL as user $USER_ID from a short-lived pod in namespace $ENTRY_NAMESPACE"
+    pod="demo-entry-${RUN_ID}"
+    ENTRY_URL="$ENTRY_URL" ENTRY_METHOD="$ENTRY_METHOD" ENTRY_CT="$ENTRY_CT" ENTRY_BODY="$ENTRY_BODY" \
+    TRACEPARENT="00-${TRACE_ID}-${SPAN_ID}-01" BAGGAGE="user.id=${USER_ID}" \
+    POD="$pod" NS="$ENTRY_NAMESPACE" IMAGE="$IMAGE" ENTRY_RUN="$ENTRY_RUN" python3 -I -c '
+import json, os
+e = os.environ
+env = [{"name": k, "value": e[k]} for k in ("ENTRY_URL", "ENTRY_METHOD", "ENTRY_CT", "ENTRY_BODY", "TRACEPARENT", "BAGGAGE")]
+env += [{"name": "HOME", "value": "/tmp"}]
+print(json.dumps({"apiVersion": "v1", "kind": "Pod",
+  "metadata": {"name": e["POD"], "namespace": e["NS"], "labels": {"agent-identity": "true", "app": "demo-trace"}},
+  "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False,
+    "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
+    "containers": [{"name": "entry", "image": e["IMAGE"], "env": env, "command": ["bash", "-c", e["ENTRY_RUN"]],
+      "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}}]}}))' | oc apply -f - >/dev/null
+    for _ in $(seq 1 60); do
+      ph=$(oc get pod "$pod" -n "$ENTRY_NAMESPACE" -o jsonpath='{.status.phase}' 2>/dev/null)
+      case "$ph" in Succeeded|Failed) break ;; esac; sleep 3
+    done
+    out=$(oc logs "$pod" -n "$ENTRY_NAMESPACE" 2>&1 || true)
+    oc delete pod "$pod" -n "$ENTRY_NAMESPACE" --wait=false >/dev/null 2>&1 || true
+    code="$(sed -n 's/^DEMO_HTTP_CODE=//p' <<<"$out" | head -n 1)"
+    if [ -z "$code" ]; then
+      echo "    entry request failed:"; tail -5 <<<"$out" | sed 's/^/    /'; exit 1
+    fi
+    body="$(grep -v '^DEMO_HTTP_CODE=' <<<"$out" | grep -v '^DEMO_CURL_RC=' | head -c 300)"
+    cur_rc="$(sed -n 's/^DEMO_CURL_RC=//p' <<<"$out" | head -n 1)"
+  else
+    echo "==> Calling $ENTRY_URL as user $USER_ID from the workstation"
+    tmpbody="$(mktemp)"
+    curl_args=(-sk -o "$tmpbody" -w '%{http_code}' -X "$ENTRY_METHOD"
+               -H "traceparent: 00-${TRACE_ID}-${SPAN_ID}-01" -H "baggage: user.id=${USER_ID}")
+    [ -n "$ENTRY_CT" ] && curl_args+=(-H "content-type: ${ENTRY_CT}")
+    [ -n "$ENTRY_BODY" ] && curl_args+=(--data-binary "$ENTRY_BODY")
+    cur_rc=0
+    code="$(curl "${curl_args[@]}" "$ENTRY_URL")" || { cur_rc=$?; code="000"; }
+    body="$(head -c 300 "$tmpbody")"; rm -f "$tmpbody"
+  fi
+  echo "    HTTP ${code}"
+  [ -n "$body" ] && { printf '%s' "$body" | sed 's/^/    /'; echo; }
+  if [ "${cur_rc:-1}" != "0" ]; then
+    echo "    the request never got an HTTP response (curl exit ${cur_rc:-?}); the agent is unreachable from" >&2
+    [ -n "$ENTRY_NAMESPACE" ] && echo "    the pod in $ENTRY_NAMESPACE" >&2 || echo "    the workstation" >&2
+    echo "Trace ID: $TRACE_ID   (user.id = $USER_ID)"
+    exit 1
+  fi
 else
   names=(); for a in "${AGENTS[@]}"; do spec="${a%%=*}"; d="${a#*=}"; [ "$d" = "$a" ] && d="${spec#*/}"; names+=("$d"); done
   mapfile -t PLANS < <(plan_hops "${names[@]}")

@@ -52,10 +52,12 @@ whole demo in one command (`./demo-run.sh --dry-run` shows the plan first).
 | `DEMO_MCP_TOOL`, `DEMO_MCP_ARGS` | one MCP tool the last agent calls through the MCP gateway (servers are registered in step 15) |
 | `DEMO_MCP_CONTRAST` | a service account with no RBAC, to show a refused call |
 | `DEMO_MCP_ARGS_GUARDED` | arguments the guardrails should block (step 16) |
-| `DEMO_OGX_URL`, `DEMO_OGX_MODEL`, `DEMO_OGX_PROMPT` | the OGX server, the model and your question |
+| `DEMO_OGX_URL`, `DEMO_OGX_MODEL`, `DEMO_OGX_PROMPT` | the OGX server, your model (the default is our lab's qwen3-8b) and your question |
 
 By default each hop runs as a short-lived pod under the agent's service account: the identities are
-real, the agent's work is staged.
+real, the agent's work is staged. To send the request into your own instrumented agent instead, set
+`DEMO_ENTRY_URL` (and optionally `DEMO_ENTRY_METHOD`, `DEMO_ENTRY_BODY`, `DEMO_ENTRY_NAMESPACE`) in
+`demo.env`.
 
 ## 5. Check both sides
 

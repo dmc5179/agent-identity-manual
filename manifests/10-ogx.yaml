@@ -69,10 +69,8 @@ spec:
         # otelSpanID fields onto a separate line. JSON keeps each log record on one line.
         - name: OGX_LOG_FORMAT
           value: json
-        # PostgreSQL metadata store (required). Create the Secret first:
-        #   scripts/ogx-database.sh secret < secrets/ogx-db.env   (rhoai-mass-aws)
-        # which applies Secret ogx-postgres (key password) from the credentials file
-        # scripts/ogx-database.sh create wrote.
+        # PostgreSQL metadata store (required). Create Secret ogx-postgres (key password)
+        # first, from the database credentials file; GUIDE section 4 has the steps.
         - name: POSTGRES_HOST
           value: ${OGX_DB_HOST}          # the RDS endpoint from secrets/ogx-db.env
         - name: POSTGRES_PORT
@@ -94,8 +92,8 @@ spec:
         # playground set https://maas.<apps domain>/v1 (not a per-model path); requests
         # pick the model with its full MaaS id, for example publishers/llm/models/qwen3-8b
         # (a bare name matches no gateway routing rule).
-        # Mint the API key as a MaaS user (the scripts/maas-user.sh flow in rhoai-mass-aws,
-        # phase 40 mints against a subscription): MaaS keys expire, at most 90 days on 3.5.2.
+        # Mint the API key as a MaaS user (GUIDE section 4; phase 40 mints against a
+        # subscription): MaaS keys expire, at most 90 days on 3.5.2.
         - name: VLLM_URL
           value: https://maas.${APPS_DOMAIN}/v1
         - name: VLLM_API_TOKEN
