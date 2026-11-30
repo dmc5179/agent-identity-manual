@@ -2,14 +2,19 @@
 # demo-run.sh - run the whole agent identity demo in order, for rehearsing or presenting.
 #
 #   ./demo-run.sh                # steps 0-4 below, in order
-#   ./demo-run.sh --dry-run      # pre-flight and the plan of every step, no pods
+#   ./demo-run.sh --dry-run      # pre-flight and the plan of every step, no pods; the pre-flight
+#                                # also gets the OGX token in the configured mode (in device mode
+#                                # the one-time approval happens there) — run --dry-run before
+#                                # presenting, so the live run stays silent
 #   ./demo-run.sh --skip-ogx     # leave out the OGX hop (step 3)
 #   ./demo-run.sh --step N       # one step only: 0 pre-flight, 1 chain, 2 contrast, 3 OGX, 4 summary
 #   ./demo-run.sh --pause        # wait for Enter between steps, for live presenting
 #
 # Steps:
 #   0  pre-flight: ./verify.sh (a warning is fine, a failure stops the run), then a
-#      ./demo-trace.sh --dry-run of the plain chain.
+#      ./demo-trace.sh --dry-run of the plain chain. Under --dry-run, ogx-token.sh --check also
+#      gets the OGX token in the configured mode (OGX_TOKEN_MODE, default auto) and reports
+#      mode/audience/expiry; the token itself is never printed.
 #   1  the agent chain: ./demo-trace.sh as DEMO_USER, with the MCP step when DEMO_MCP_TOOL is set.
 #      When DEMO_ENTRY_URL is set, this step instead sends one request (method DEMO_ENTRY_METHOD,
 #      body DEMO_ENTRY_BODY, pod namespace DEMO_ENTRY_NAMESPACE) into that real agent, so the
@@ -17,9 +22,10 @@
 #   2  the contrast run: the same chain plus --mcp-contrast, so one trace holds the allowed MCP
 #      call and the refused one. Runs when DEMO_MCP_TOOL and DEMO_MCP_CONTRAST are set; skipped
 #      when DEMO_ENTRY_URL is set (the contrast uses probe pods).
-#   3  the OGX hop: ./ogx-token.sh "$DEMO_USER" mints the token (it prompts for the Keycloak
-#      password once; the token stays in an environment variable and is never printed or
-#      written), then ./demo-trace.sh --ogx-url ... [--ogx-mcp], then ./ogx-trace-check.sh
+#   3  the OGX hop: ogx-token.sh gets the token in the configured mode (OGX_TOKEN_MODE, default
+#      auto: device flow with a one-time approval, or a token you already have, or the browser or
+#      password grant); the token stays in an environment variable and is never printed or
+#      written. Then ./demo-trace.sh --ogx-url ... [--ogx-mcp], then ./ogx-trace-check.sh
 #      [--ogx-mcp] <trace id>. Runs when DEMO_OGX_URL is set.
 #   4  the summary: step, trace ID, result, and how to open each trace in the console.
 #
@@ -46,7 +52,7 @@ RUN_DEMO_TRACE="${DEMO_RUN_DEMO_TRACE:-./demo-trace.sh}"
 RUN_OGX_TOKEN="${DEMO_RUN_OGX_TOKEN:-./ogx-token.sh}"
 RUN_OGX_CHECK="${DEMO_RUN_OGX_TRACE_CHECK:-./ogx-trace-check.sh}"
 
-usage() { sed -n '2,37p' "$0"; }
+usage() { sed -n '2,45p' "$0"; }   # the header above
 
 DRY=0; SKIP_OGX=0; ONLY_STEP=""; PAUSE=0
 while [ $# -gt 0 ]; do
@@ -128,7 +134,7 @@ if [ -z "$DEMO_OGX_URL" ]; then RESULT[3]="skipped (DEMO_OGX_URL is not set)"
 elif [ "$SKIP_OGX" -eq 1 ]; then RESULT[3]="skipped (--skip-ogx)"; fi
 if [ -n "$ONLY_STEP" ]; then
   for s in 0 1 2 3; do
-    [ "$s" = "$ONLY_STEP" ] || RESULT[$s]="not run (--step $ONLY_STEP)"
+    [ "$s" = "$ONLY_STEP" ] || RESULT[s]="not run (--step $ONLY_STEP)"
   done
 fi
 
@@ -189,6 +195,26 @@ step0() {
   fi
   local -a cmd=("${BASE_CMD[@]}" --dry-run --ogx-url "" --mcp-contrast "")
   if ! run_trace_cmd "$RUN_DEMO_TRACE" "${cmd[@]}"; then rc=1; fi
+  # --dry-run pre-flight: get the OGX token in the configured mode now, so the one-time
+  # approval (device mode) happens here and the live step 3 refreshes silently from the
+  # cache. --check reports mode/audience/expiry only; the token is never printed.
+  if [ "$DRY" -eq 1 ] && [ "$PLAN_OGX" -eq 1 ]; then
+    local out m n tf
+    tf="$(mktemp "${TMPDIR:-/tmp}/demo-run-ogxtok.XXXXXX")"
+    TMP_FILES+=("$tf")
+    echo ""
+    echo "OGX token pre-flight (mode from OGX_TOKEN_MODE, default auto; in device mode the"
+    echo "one-time approval happens here, so run --dry-run before presenting):"
+    if out="$("$RUN_OGX_TOKEN" --check "$DEMO_USER" 2>"$tf")"; then
+      m="$(printf '%s' "$out" | sed -n 's/.*mode=\([^ ]*\).*/\1/p')"
+      n="$(printf '%s' "$out" | sed -n 's/.*expires_min=\([0-9]*\).*/\1/p')"
+      echo "OGX user token: OK (mode ${m:-?}, aud ok, expires in ${n:-?} min)"
+    else
+      echo "OGX user token: FAILED:" >&2
+      cat "$tf" >&2
+      rc=1
+    fi
+  fi
   if [ "$rc" -eq 0 ]; then mark_ok 0; fi
   return "$rc"
 }
@@ -266,7 +292,12 @@ step3() {
   if [ "$OGX_MCP_ENABLED" -eq 1 ]; then cmd+=(--ogx-mcp); fi
   [ "$DRY" -eq 1 ] && cmd+=(--dry-run)
   if [ "$DRY" -eq 1 ]; then
-    echo "Dry run: the token mint is skipped, so the plan reports the token as MISSING."
+    # The pre-flight (step 0) already reported "OGX user token: OK" in a full --dry-run, so the
+    # old "the token mint is skipped" note contradicted it. With --step the pre-flight did not
+    # run: say where the check happens instead.
+    if [ -n "${ONLY_STEP:-}" ] && [ "$ONLY_STEP" != "0" ]; then
+      echo "Dry run: demo-trace.sh mints no token itself; demo-run.sh's pre-flight checks it (see above)."
+    fi
     unset DEMO_OGX_TOKEN
     if run_trace_cmd "$RUN_DEMO_TRACE" "${cmd[@]}"; then mark_ok 3; return 0; fi
     echo "The OGX hop plan failed." >&2
@@ -278,7 +309,7 @@ step3() {
     echo "Using the OGX token already in DEMO_OGX_TOKEN."
     tok="$DEMO_OGX_TOKEN"
   else
-    printf 'Minting the OGX token for %s (enter the Keycloak password when prompted).\n' "$DEMO_USER"
+    printf 'Getting the OGX token for %s (ogx-token.sh, mode from OGX_TOKEN_MODE; in password\nmode you are prompted for the Keycloak password, in device mode a cached approval makes\nthis silent).\n' "$DEMO_USER"
     tok="$("$RUN_OGX_TOKEN" "$DEMO_USER")" || { echo "ogx-token.sh did not produce a token." >&2; return 1; }
   fi
   if [ -z "$tok" ]; then
@@ -344,7 +375,7 @@ for s in ${STEPS[@]+"${STEPS[@]}"}; do
   if [ "$first" -eq 0 ]; then pause_between; fi
   first=0
   if run_step "$s"; then :; else
-    RESULT[$s]="FAILED"
+    RESULT[s]="FAILED"
     FAILED=1
     echo "Step $s failed; the summary follows." >&2
     break
@@ -353,7 +384,7 @@ done
 if [ "$first" -eq 0 ]; then pause_between; fi
 
 for s in 0 1 2 3; do
-  if [ -z "${RESULT[$s]}" ]; then RESULT[$s]="not run"; fi
+  if [ -z "${RESULT[s]}" ]; then RESULT[s]="not run"; fi
 done
 print_summary
 exit "$FAILED"

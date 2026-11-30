@@ -8,6 +8,13 @@
 # Verified on our lab 2026-11-28 (Logging 6.6.2): applied directly (--check fails here: the
 # server-side dry run cannot create objects in the openshift-logging namespace this file creates);
 # the cluster-logging CSV reached Succeeded.
+# Apply, then approve the InstallPlan (Manual approval holds the version at the tested CSV,
+# cluster-logging.v6.6.2):
+#   ./render.sh manifests/19-logging-operator.yaml --apply   (apply directly: --check fails here,
+#     see "Verified" above; step 20's --check works)
+#   oc get installplan -n openshift-logging          # note the plan name for cluster-logging
+#   oc patch installplan <name> -n openshift-logging --type merge -p '{"spec":{"approved":true}}'
+#   oc get csv -n openshift-logging                  # wait: Succeeded
 # Notes:
 #   - This file is separate from 20-log-forwarder.yaml because the ClusterLogForwarder CRD only
 #     exists once this operator is installed.
@@ -34,8 +41,9 @@ metadata:
   name: cluster-logging
   namespace: openshift-logging
 spec:
-  channel: stable-6.6                         # 6.6.2
-  installPlanApproval: Automatic
+  channel: stable-6.6                         # 6.6.x
+  installPlanApproval: Manual                 # approve the InstallPlan (see the header): holds the version
+  startingCSV: cluster-logging.v6.6.2         # the tested CSV
   name: cluster-logging
   source: redhat-operators
   sourceNamespace: openshift-marketplace

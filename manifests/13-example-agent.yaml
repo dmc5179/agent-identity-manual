@@ -89,7 +89,8 @@ subjects:
     namespace: ${AGENT_NAMESPACE}   # the one that makes the MCP tool call
 ---
 # The same view binding for OGX's service account, which the OGX hop needs with --ogx-mcp.
-# OGX_SERVICE_ACCOUNT in vars.env: the name the OGX operator gives the server's pods. Check it with
+# OGX_SERVICE_ACCOUNT in vars.env: the OGX operator's ServiceAccount for the server's pods
+# (ogx-sa on our FIPS test cluster, confirmed live). Check yours with
 #   oc get pods -n ${OGX_NAMESPACE} -o jsonpath='{..serviceAccountName}'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

@@ -65,16 +65,18 @@
 # unauthenticated, which an OGX with auth on refuses with 401 — the span then shows the refusal.
 #
 # demo.env (optional, see demo.env.example): DEMO_USER, DEMO_AGENTS, DEMO_MCP_*, DEMO_OGX_*,
-# DEMO_ENTRY_*, IMAGE, OTLP_ENDPOINT. Command-line values win over demo.env.
+# DEMO_ENTRY_*, IMAGE, OTLP_ENDPOINT, PIP_INDEX_URL, PIP_TRUSTED_HOST. Command-line values
+# win over demo.env.
 # --dry-run prints the hops and the pods it would create, and changes nothing.
 #
 # Prints the trace ID, a console link, and (if trace-query.sh works) the chain.
 # Needs: oc logged in with rights to create pods in the agents' namespaces; the tracing stack (07-09);
-# pods able to reach the collector; pip access from the probe image (or set IMAGE to one that has
-# opentelemetry-sdk, opentelemetry-exporter-otlp-proto-http and spiffe installed).
+# pods able to reach the collector. Each probe pod first tries to import the three packages and
+# runs pip only when they are missing: set IMAGE to one that has them pre-installed
+# (images/demo-agent/Containerfile builds one), or point PIP_INDEX_URL at an internal PyPI mirror.
 set -euo pipefail
-cd "$(dirname "$0")"; [ -f vars.env ] && { set -a; . ./vars.env; set +a; }
-[ -f demo.env ] && { set -a; . ./demo.env; set +a; }
+cd "$(dirname "$0")" || exit 1; if [ -f vars.env ]; then set -a; . ./vars.env; set +a; fi
+if [ -f demo.env ]; then set -a; . ./demo.env; set +a; fi
 usage() { sed -n '2,70p' "$0"; }
 
 USER_ID="${DEMO_USER:-demo-user}"; ENTRY_URL=""; DRY=0; AGENTS=()
@@ -146,6 +148,10 @@ fi
 OTLP="${OTLP_ENDPOINT:-http://data-science-collector-collector.redhat-ods-monitoring.svc.cluster.local:4318}"
 IMAGE="${IMAGE:-registry.access.redhat.com/ubi9/python-312}"
 PIP="${PIP_PACKAGES:-opentelemetry-sdk opentelemetry-exporter-otlp-proto-http spiffe}"
+# Air-gapped clusters, two knobs (both optional, read from demo.env): the probe pod imports the
+# packages first and skips pip when the image already has them; PIP_INDEX_URL (and
+# PIP_TRUSTED_HOST when the mirror's cert is not trusted) points pip at an internal PyPI mirror.
+PIP_INDEX_URL="${PIP_INDEX_URL:-}"; PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST:-}"
 # Every step below needs a working cluster login. An expired one (a Keycloak login lasts minutes)
 # otherwise surfaces later as "service account not found" or an empty gateway host.
 if ! who_err="$(oc whoami 2>&1)"; then
@@ -485,6 +491,7 @@ for x in plans:
 
 if [ $DRY -eq 1 ]; then
   echo "Dry run: user.id=$USER_ID  collector=$OTLP  image=$IMAGE"
+  [ -n "$PIP_INDEX_URL" ] && echo "  pip: --index-url $PIP_INDEX_URL${PIP_TRUSTED_HOST:+ --trusted-host $PIP_TRUSTED_HOST} (pip is skipped when the image already has the packages)"
   [ -z "$ENTRY_URL" ] && [ -n "$MCP_TOOL" ] && echo "  MCP: the last agent calls $MCP_TOOL $MCP_ARGS via $MCP_URL (Host $MCP_HOST)"
   [ -z "$ENTRY_URL" ] && [ -n "$MCP_ARGS_GUARDED" ] && echo "  MCP guarded: the last agent calls $MCP_TOOL $MCP_ARGS_GUARDED again — HTTP 403 (blocked by guardrails) is the expected result"
   [ -n "$OGX_URL" ] && [ -n "$OGX_PROMPT" ] && echo "  OGX prompt: $OGX_PROMPT"
@@ -579,26 +586,36 @@ else
     echo "==> Hop $step: $disp (namespace $ns, service account $sa)"
     [ "$step" = "$CONTRAST_STEP" ] && echo "    contrast account: no RBAC — the refusal is the point"
     pod="demo-hop-${RUN_ID}-${step}"
+    # shellcheck disable=SC2016  # the single quotes are intentional: the python code reads these from os.environ
     AGENT_NAME="$disp" STEP="$step" NS="$ns" SA="$sa" POD="$pod" IMAGE="$IMAGE" PIP="$PIP" OTLP="$OTLP" \
+    PIP_INDEX_URL="$PIP_INDEX_URL" PIP_TRUSTED_HOST="$PIP_TRUSTED_HOST" \
     USER_ID="$USER_ID" TRACEPARENT="$TRACEPARENT" BAGGAGE="$BAGGAGE" HOP_PY="$HOP_PY" \
     DEMO_T0="$DEMO_T0" DEMO_PLAN="${PLANS[$((step - 1))]}" \
     MCP_TOOL="$MCP_TOOL" MCP_ARGS="$MCP_ARGS" MCP_URL="$MCP_URL" MCP_HOST="$MCP_HOST" MCP_LIST="$MCP_LIST" \
     MCP_ARGS_GUARDED="$MCP_ARGS_GUARDED" \
     OGX_URL="$OGX_URL" OGX_MODEL="$OGX_MODEL" OGX_MCP="$OGX_MCP" OGX_TOKEN="$OGX_TOKEN" OGX_PROMPT="$OGX_PROMPT" python3 -I -c '
-import json, os
+import json, os, shlex
 e = os.environ
 env = [{"name": k, "value": e[k]} for k in ("AGENT_NAME", "USER_ID", "STEP", "OTLP", "TRACEPARENT", "BAGGAGE", "HOP_PY", "DEMO_T0", "DEMO_PLAN",
                                       "MCP_TOOL", "MCP_ARGS", "MCP_ARGS_GUARDED", "MCP_URL", "MCP_HOST", "NS", "MCP_LIST",
                                       "OGX_URL", "OGX_MODEL", "OGX_MCP", "OGX_TOKEN", "OGX_PROMPT")]
 env += [{"name": "SPIFFE_ENDPOINT_SOCKET", "value": "unix:///spiffe-workload-api/spire-agent.sock"},
         {"name": "HOME", "value": "/tmp"}]
+env += [{"name": k, "value": e[k]} for k in ("PIP_INDEX_URL", "PIP_TRUSTED_HOST") if e.get(k)]
+# Air-gapped: skip pip entirely when the image already has the packages; otherwise pip runs
+# against PyPI or, when set, the internal mirror (PIP_INDEX_URL, PIP_TRUSTED_HOST).
+pip_flags = " --index-url " + shlex.quote(e["PIP_INDEX_URL"]) if e.get("PIP_INDEX_URL") else ""
+if e.get("PIP_TRUSTED_HOST"):
+    pip_flags += " --trusted-host " + shlex.quote(e["PIP_TRUSTED_HOST"])
+pod_cmd = ("python3 -c \"import opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http, spiffe\" >/dev/null 2>&1"
+           " || pip install -q --disable-pip-version-check --target /tmp/py" + pip_flags + " " + e["PIP"]
+           + " >/dev/null 2>&1; PYTHONPATH=/tmp/py python3 -c \"$HOP_PY\"")
 print(json.dumps({"apiVersion": "v1", "kind": "Pod",
   "metadata": {"name": e["POD"], "namespace": e["NS"], "labels": {"agent-identity": "true", "app": "demo-trace"}},
   "spec": {"serviceAccountName": e["SA"], "restartPolicy": "Never",
     "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
     "containers": [{"name": "hop", "image": e["IMAGE"], "env": env,
-      "command": ["bash", "-c", "pip install -q --disable-pip-version-check --target /tmp/py " + e["PIP"]
-                  + " >/dev/null 2>&1; PYTHONPATH=/tmp/py python3 -c \"$HOP_PY\""],
+      "command": ["bash", "-c", pod_cmd],
       "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
       "volumeMounts": [{"name": "spiffe", "mountPath": "/spiffe-workload-api", "readOnly": True}]}],
     "volumes": [{"name": "spiffe", "csi": {"driver": "csi.spiffe.io", "readOnly": True}}]}}))' | oc apply -f - >/dev/null

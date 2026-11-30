@@ -7,9 +7,13 @@
 # authentication on RHOAI 3.5.2. RHAIRFE-3346 reports it unsupported for external OIDC; if so, use the API.
 # Key minting returns 500 if Authorino has no serving cert (RHAI-135893, CONNLINK-1976): annotate
 #   the authorino-authorino-authorization Service AFTER Kuadrant reconciles, then restart Authorino.
-# Agents get keys with their service account token; people with their Keycloak/oc token:
-#   curl -X POST https://maas.${APPS_DOMAIN}/maas-api/v1/api-keys -H "Authorization: Bearer $(oc whoami -t)" \
+# Agents get keys with their service account token; people with a Keycloak token the API server accepts:
+#   curl -X POST https://maas.${APPS_DOMAIN}/maas-api/v1/api-keys -H "Authorization: Bearer $(./ogx-token.sh --for api)" \
 #     -H 'Content-Type: application/json' -d '{"name":"my-key","subscription":"<model>-default"}'
+#   --for api returns the ID token of the CLI client (aud = ${KEYCLOAK_CLI_CLIENT}, one of 04's client
+#   audiences, with a preferred_username). The API server accepts only its configured client
+#   audiences: the OGX token (plain ./ogx-token.sh, aud ogx-api) is refused here, and so is
+#   oc whoami -t under an oc-oidc exec-plugin login.
 # Docs: RHOAI 3.5 Govern LLM access with Models-as-a-Service
 #   https://access.redhat.com/documentation/en-us/red_hat_openshift_ai_self-managed/3.5/html-single/govern_llm_access_with_models-as-a-service/index
 # Shapes below match RHOAI 3.5.2 (our lab). Replace <model>/<model-ns> with your LLMInferenceService.

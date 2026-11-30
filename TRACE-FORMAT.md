@@ -153,4 +153,9 @@ model rounds, the refused contrast call and slow spans are in
 - Still read from the image only, not seen live: the `invoke_tool`, `knowledge_search` and
   `file_search` spans and the metric names (the collector on that cluster took traces only).
 - The Red Hat OpenShift AI 3.5 documentation does not list OGX span or attribute names. It covers
-  the Gen AI Studio trace view (MLflow, Technology Preview) and the platform observability stack.
+  the Gen AI Studio trace view and the platform observability stack. On where traces land (file 23):
+  only the gen AI playground's spans are documented as stored in MLflow — routed through
+  `data-science-collector` when tracing is on for the session (Technology Preview; the View trace
+  button opens them there). The spans in this document (agents, OGX) are documented to Tempo only,
+  and the documented way for a pod to write MLflow data is the MLflow SDK (GA) — a separate store,
+  not these OTLP traces.

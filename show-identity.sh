@@ -10,9 +10,11 @@
 #     lifetime in minutes. The token and its signature are never printed, only those claims.
 #   - whether the SPIFFE workload API socket exists at the path in $SPIFFE_ENDPOINT_SOCKET
 #     (unix:///spiffe-workload-api/spire-agent.sock in manifests/13-example-agent.yaml).
-#   - the agent's SPIFFE ID: fetched with the py-spiffe module when the pod has it (pip installs
-#     it to /tmp/pylib when it does not); when that is impossible (for example a disconnected
-#     cluster), the expected ID spiffe://<trust-domain>/ns/<ns>/sa/<sa>, built from the namespace
+#   - the agent's SPIFFE ID: fetched with the py-spiffe module when the pod has it (when it does
+#     not, pip installs it to /tmp/pylib, pointed at PIP_INDEX_URL when an internal PyPI mirror
+#     is set in the environment or demo.env; air-gapped images with py-spiffe pre-installed skip
+#     pip entirely); when that is impossible (for example a disconnected cluster without either),
+#     the expected ID spiffe://<trust-domain>/ns/<ns>/sa/<sa>, built from the namespace
 #     and service account as manifests/03-agent-spiffe-ids.yaml defines, clearly labeled
 #     "expected, not fetched".
 #   - the pod name and its serviceAccountName (oc get pod ... -o jsonpath).
@@ -96,6 +98,25 @@ echo "Deployment:      $deploy"
 echo "Pod:             $pod"
 echo "Service account: $sa"
 
+# Optional internal PyPI mirror for the in-pod pip fallback (air-gapped clusters): the
+# environment wins, then demo.env (read with sed, never sourced), like cfg_var does for vars.env.
+demo_var() {
+    local name="$1"
+    local v="${!name:-}"
+    if [ -n "$v" ]; then printf '%s\n' "$v"; return 0; fi
+    [ -f demo.env ] || return 1
+    v="$(sed -n "s/^${name}=//p" demo.env | tail -1 \
+        | sed -e 's/[[:space:]]*#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+              -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")"
+    [ -n "$v" ] || return 1
+    printf '%s\n' "$v"
+}
+pip_index="$(demo_var PIP_INDEX_URL || true)"
+pip_trusted="$(demo_var PIP_TRUSTED_HOST || true)"
+pod_env=()
+[ -n "$pip_index" ] && pod_env+=("PIP_INDEX_URL=$pip_index")
+[ -n "$pip_trusted" ] && pod_env+=("PIP_TRUSTED_HOST=$pip_trusted")
+
 # The inline script the pod runs: claims only, never the token or its signature.
 PY="$(cat <<'PYEOF'
 import base64
@@ -156,11 +177,18 @@ def fetch_spiffe_id():
     try:
         from spiffe import WorkloadApiClient
     except ImportError:
+        # Only reached when py-spiffe is not already importable in the image; the mirror
+        # settings arrive as pod environment variables (PIP_INDEX_URL, PIP_TRUSTED_HOST).
+        pip_cmd = [sys.executable, "-I", "-m", "pip", "install", "--quiet",
+                   "--target", "/tmp/pylib", "spiffe"]
+        index_url = os.environ.get("PIP_INDEX_URL")
+        if index_url:
+            pip_cmd += ["--index-url", index_url]
+        trusted_host = os.environ.get("PIP_TRUSTED_HOST")
+        if trusted_host:
+            pip_cmd += ["--trusted-host", trusted_host]
         try:
-            subprocess.run(
-                [sys.executable, "-I", "-m", "pip", "install", "--quiet",
-                 "--target", "/tmp/pylib", "spiffe"],
-                check=True, capture_output=True, timeout=180)
+            subprocess.run(pip_cmd, check=True, capture_output=True, timeout=180)
         except Exception:
             return None, ("py-spiffe is not installed and pip could not install it"
                           " (for example on a disconnected cluster)")
@@ -199,4 +227,9 @@ else:
 PYEOF
 )"
 
-oc exec "deploy/${deploy}" -n "$ns" -- python3 -I -c "$PY" "$ns" "$sa" "$trust_domain"
+if [ "${#pod_env[@]}" -gt 0 ]; then
+    oc exec "deploy/${deploy}" -n "$ns" -- env "${pod_env[@]}" \
+        python3 -I -c "$PY" "$ns" "$sa" "$trust_domain"
+else
+    oc exec "deploy/${deploy}" -n "$ns" -- python3 -I -c "$PY" "$ns" "$sa" "$trust_domain"
+fi

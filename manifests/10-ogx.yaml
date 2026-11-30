@@ -14,7 +14,8 @@
 #     not create (RHAI-129946).
 #   - If you enable spec.network.externalAccess, also set hostname and a TLS Secret (RHAI-57207).
 #   - OTEL_* env: our lab (2026-11-24) showed the OGX 3.5 image starts exporting from these env vars
-#     alone. A trace span from a real request is still unverified.
+#     alone; the FIPS retest (2026-11-29) then sent a real request (the demo's OGX hop, HTTP 200)
+#     and its spans passed ogx-trace-check.sh in Tempo.
 #   - The default "rh" distribution REQUIRES PostgreSQL for its metadata store (env below; names read
 #     from the 3.5.2 image's /opt/app-root/config.yaml). Without it the pod crash-loops
 #     (StackConfig: storage.backends.*_postgres.db/user missing). OGX doc 10.3 covers deploying one.

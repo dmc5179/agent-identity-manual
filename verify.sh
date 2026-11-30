@@ -2,7 +2,7 @@
 # verify.sh - one line per component: what is configured and healthy. Read-only.
 #   ./verify.sh
 set -uo pipefail
-cd "$(dirname "$0")"; [ -f vars.env ] && { set -a; . ./vars.env; set +a; }
+cd "$(dirname "$0")" || exit 1; if [ -f vars.env ]; then set -a; . ./vars.env; set +a; fi
 ok()  { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 bad() { printf '  \033[31m✗\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
@@ -13,7 +13,7 @@ chk "ZeroTrustWorkloadIdentityManager cluster exists" "oc get zerotrustworkloadi
 td=$(oc get zerotrustworkloadidentitymanagers.operator.openshift.io cluster -o jsonpath='{.spec.trustDomain}' 2>/dev/null); echo "    trust domain: ${td:-?}"
 chk "spire-server running" "oc get pod spire-server-0 -n zero-trust-workload-identity-manager -o jsonpath='{.status.phase}' | grep -q Running"
 na=$(oc get pods -n zero-trust-workload-identity-manager --no-headers 2>/dev/null | grep -c '^spire-agent.*Running'); nn=$(oc get nodes --no-headers | wc -l)
-[ "$na" -eq "$nn" ] && ok "spire-agent on every node ($na/$nn)" || bad "spire-agent on $na of $nn nodes (tolerations?)"
+if [ "$na" -eq "$nn" ]; then ok "spire-agent on every node ($na/$nn)"; else bad "spire-agent on $na of $nn nodes (tolerations?)"; fi
 iss=$(oc get spireservers.operator.openshift.io cluster -o jsonpath='{.spec.jwtIssuer}' 2>/dev/null)
 chk "OIDC discovery answers at ${iss:-?}" "curl -skf ${iss}/.well-known/openid-configuration"
 st=$(oc get clusterspiffeids.spire.spiffe.io agents -o jsonpath='{.status.stats.podsSelected}/{.status.stats.entryFailures}' 2>/dev/null); echo "    ClusterSPIFFEID agents: pods selected / failures = ${st:-not created}"
@@ -48,6 +48,21 @@ else
   echo "    not installed"
 fi
 
+echo "MLflow (optional, file 23)"
+# doc 4.2's .status.installedComponents.mlflowoperator does not exist on RHOAI 3.5.2; the live
+# cluster carries the DSC condition instead (verify.sh, FIPS retest 2026-11-29).
+if [ "$(oc get datasciencecluster default-dsc -o jsonpath='{.status.conditions[?(@.type=="MLflowOperatorReady")].status}' 2>/dev/null)" != "True" ]; then
+  echo "    not installed"
+else
+  mp=$(oc get pods -n redhat-ods-applications --no-headers 2>/dev/null | grep -i mlflow | grep -v mlflow-operator)
+  if [ -z "$mp" ]; then
+    bad "no mlflow server pod found in redhat-ods-applications (is the MLflow CR in file 23 applied?)"
+  else
+    nr=$(printf '%s\n' "$mp" | awk '{split($2, c, "/"); if (c[1] != c[2]) n++} END {print n+0}')
+    if [ "$nr" -eq 0 ]; then ok "mlflow server pod Ready in redhat-ods-applications"; else bad "an mlflow pod is not Ready"; fi
+  fi
+fi
+
 echo "OGX"
 sv=$(oc get ogxservers.ogx.io -A --no-headers 2>/dev/null | awk 'NR==1{print $1, $2}')
 if [ -z "$sv" ]; then
@@ -56,12 +71,12 @@ else
   read -r ons oname <<<"$sv"; ns="${OGX_NAMESPACE:-$ons}"
   chk "OGXServer $oname exists in $ns" "oc get ogxservers.ogx.io $oname -n $ns"
   ar=$(oc get deployments.apps "$oname" -n "$ns" -o jsonpath='{.status.availableReplicas}' 2>/dev/null)
-  [ "${ar:-0}" -ge 1 ] && ok "deployment $oname has an available replica" || bad "deployment $oname has no available replica"
+  if [ "${ar:-0}" -ge 1 ]; then ok "deployment $oname has an available replica"; else bad "deployment $oname has no available replica"; fi
   # Secret keys are checked by name only, never by value.
   pk=$(oc get secret ogx-postgres -n "$ns" -o go-template='{{range $k,$_ := .data}}{{$k}} {{end}}' 2>/dev/null)
-  [[ " $pk " == *" password "* ]] && ok "secret ogx-postgres has key password" || bad "secret ogx-postgres has no key password"
+  if [[ " $pk " == *" password "* ]]; then ok "secret ogx-postgres has key password"; else bad "secret ogx-postgres has no key password"; fi
   mk=$(oc get secret ogx-maas-key -n "$ns" -o go-template='{{range $k,$_ := .data}}{{$k}} {{end}}' 2>/dev/null)
-  [[ " $mk " == *" apikey "* ]] && ok "secret ogx-maas-key has key apikey" || bad "secret ogx-maas-key has no key apikey"
+  if [[ " $mk " == *" apikey "* ]]; then ok "secret ogx-maas-key has key apikey"; else bad "secret ogx-maas-key has no key apikey"; fi
   cm=$(oc get ogxservers.ogx.io "$oname" -n "$ns" -o jsonpath='{.spec.tls.trust.caCertificates[0].name}' 2>/dev/null)
   if [ -n "$cm" ]; then
     chk "configmap $cm exists and is labeled ogx.io/watch=true" "oc get configmap $cm -n $ns -o jsonpath='{.metadata.labels.ogx\\.io/watch}' | grep -qx true"
@@ -69,11 +84,11 @@ else
     echo "    spec.tls.trust.caCertificates is not set"
   fi
   ev=$(oc get ogxservers.ogx.io "$oname" -n "$ns" -o jsonpath='{range .spec.workload.overrides.env[*]}{.name}{"\n"}{end}' 2>/dev/null)
-  grep -qx OTEL_SERVICE_NAME <<<"$ev" && ok "env OTEL_SERVICE_NAME is set" || bad "env OTEL_SERVICE_NAME is not set"
-  grep -qx PGSSLMODE <<<"$ev" && ok "env PGSSLMODE is set" || warn "env PGSSLMODE is not set - RDS refuses plaintext connections"
+  if grep -qx OTEL_SERVICE_NAME <<<"$ev"; then ok "env OTEL_SERVICE_NAME is set"; else bad "env OTEL_SERVICE_NAME is not set"; fi
+  if grep -qx PGSSLMODE <<<"$ev"; then ok "env PGSSLMODE is set"; else warn "env PGSSLMODE is not set - RDS refuses plaintext connections"; fi
   if [ -n "${KEYCLOAK_ISSUER:-}" ]; then
     if kc=$(curl -skf "$KEYCLOAK_ISSUER/.well-known/openid-configuration" 2>/dev/null) && [ -n "$kc" ]; then
-      grep -q '"ogx-api"' <<<"$kc" && ok "Keycloak realm advertises the ogx-api scope" || warn "Keycloak realm does not advertise the ogx-api scope - OGX tokens need it"
+      if grep -q '"ogx-api"' <<<"$kc"; then ok "Keycloak realm advertises the ogx-api scope"; else warn "Keycloak realm does not advertise the ogx-api scope - OGX tokens need it"; fi
     else
       warn "Keycloak realm discovery at $KEYCLOAK_ISSUER/.well-known/openid-configuration failed"
     fi

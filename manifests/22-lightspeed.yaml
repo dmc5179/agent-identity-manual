@@ -14,10 +14,13 @@
 #      vars.env must be the same model. expiresIn 2160h = 90 days, the MaaS maximum on 3.5.2: note
 #      the renewal date in your runbook. jq -j keeps the newline out of the key.
 #        curl -sS -X POST "https://maas.$APPS_DOMAIN/maas-api/v1/api-keys" \
-#          -H "Authorization: Bearer $(oc whoami -t)" -H 'Content-Type: application/json' \
+#          -H "Authorization: Bearer $(./ogx-token.sh --for api)" -H 'Content-Type: application/json' \
 #          -d '{"name":"openshift-lightspeed","expiresIn":"2160h","subscription":"<model>-default"}' \
 #          | jq -j .key \
 #          | oc create secret generic maas-api-key -n openshift-lightspeed --from-file=apitoken=/dev/stdin
+#      (--for api: the ID token of the CLI client, one of 04's client audiences, which the API
+#      server accepts; the OGX token, aud ogx-api, and oc whoami -t under an oc-oidc exec-plugin
+#      login are refused - see 06's header.)
 #   2. The cluster ingress CA, which covers the MaaS route certificate (skip if the route uses a
 #      publicly trusted certificate; the extra bundle is harmless either way):
 #        oc get configmap default-ingress-cert -n openshift-config-managed \

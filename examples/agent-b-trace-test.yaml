@@ -2,6 +2,9 @@
 # from agent A, reads user.id from W3C baggage, and tags its span with its own SPIFFE ID.
 # Apply with ./render.sh examples/agent-b-trace-test.yaml --apply: it fills in AGENT_NAMESPACE and
 # TRACING_NAMESPACE from vars.env.
+# Air-gapped clusters: pip runs only when `import spiffe` fails (an image with the package
+# pre-installed, via IMAGE, needs no network), and PIP_INDEX_URL/PIP_TRUSTED_HOST point it at an
+# internal PyPI mirror. Add both (empty by default) to vars.env from vars.env.example.
 # If agent B makes MCP tool calls (it is the last agent of the example chain), its view RoleBinding
 # is in manifests/13-example-agent.yaml; without 13, add the same namespace-scoped binding here.
 ---
@@ -33,6 +36,8 @@ spec:
             - {name: SPIFFE_ENDPOINT_SOCKET, value: unix:///spiffe-workload-api/spire-agent.sock}
             - {name: OTEL_SERVICE_NAME, value: agent-b}
             - {name: HOME, value: /tmp}
+            - {name: PIP_INDEX_URL, value: "${PIP_INDEX_URL}"}        # internal PyPI mirror, empty = PyPI
+            - {name: PIP_TRUSTED_HOST, value: "${PIP_TRUSTED_HOST}"}  # --trusted-host for that mirror
             - name: SERVER
               value: |
                 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -48,7 +53,7 @@ spec:
                             sp.set_attribute("user.id", baggage.get_baggage("user.id", ctx) or "missing")
                         self.send_response(200); self.end_headers(); self.wfile.write(b"ok")
                 HTTPServer(("", 8080), H).serve_forever()
-          command: ["sh", "-c", "pip install -q --target /tmp/pylib spiffe && PYTHONPATH=$PYTHONPATH:/tmp/pylib exec python3 -c \"$SERVER\""]
+          command: ["sh", "-c", "python3 -c \"import spiffe\" 2>/dev/null || pip install -q --target /tmp/pylib${PIP_INDEX_URL:+ --index-url $PIP_INDEX_URL}${PIP_TRUSTED_HOST:+ --trusted-host $PIP_TRUSTED_HOST} spiffe; PYTHONPATH=$PYTHONPATH:/tmp/pylib exec python3 -c \"$SERVER\""]
           ports: [{containerPort: 8080}]
           volumeMounts: [{name: spiffe-workload-api, mountPath: /spiffe-workload-api, readOnly: true}]
       volumes:

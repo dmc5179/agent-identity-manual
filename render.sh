@@ -3,13 +3,26 @@
 #   ./render.sh manifests/01-ztwim.yaml            print the rendered YAML
 #   ./render.sh manifests/01-ztwim.yaml --check    server-side dry run (changes nothing)
 #   ./render.sh manifests/01-ztwim.yaml --apply    apply
+#   ./render.sh manifests/01-ztwim.yaml --allow-missing   skip the missing-variable check
 #   "# @if VAR" ... "# @endif" blocks in the file are kept only when VAR is true in vars.env;
 #   "# @if A|B" keeps the block when any of A, B is true
 # Only variables defined in vars.env are replaced; other ${...} text is left as is.
+# A ${NAME} that vars.env.example defines but vars.env does not is a mistake: it renders
+# literally (hit with KEYCLOAK_ARGOCD_CLIENT and ARGOCD_HOST missing from an older
+# vars.env), so render.sh fails and names it; --allow-missing bypasses the check.
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -f vars.env ] || { echo "copy vars.env.example to vars.env and fill it in" >&2; exit 1; }
-f="${1:?usage: render.sh FILE [--check|--apply]}"; mode="${2:-}"
+allow_missing=0
+args=()
+for a in "$@"; do
+  case "$a" in
+    --allow-missing) allow_missing=1 ;;
+    *) args+=("$a") ;;
+  esac
+done
+[ ${#args[@]} -ge 1 ] && [ ${#args[@]} -le 2 ] || { echo "usage: render.sh FILE [--check|--apply] [--allow-missing]" >&2; exit 1; }
+f="${args[0]}"; mode="${args[1]:-}"
 # The numbered manifests live in manifests/; a bare name such as 01-ztwim.yaml also works.
 [ -f "$f" ] || { [ -f "manifests/$f" ] && f="manifests/$f"; }
 [ -f "$f" ] || { echo "no such file: $f (the numbered files are in manifests/)" >&2; exit 1; }
@@ -42,6 +55,23 @@ out="$(awk '
   }
   nfalse == 0 { print }
 ' "$f" | envsubst "$vars")"
+# Fail when the output still carries a ${NAME} that vars.env.example defines but vars.env
+# does not: envsubst only replaces names present in vars.env, so those render literally.
+# ${...} that are not vars.env.example names (shell examples in comments) are not checked.
+if [ "$allow_missing" -eq 0 ]; then
+  missing="$(comm -23 \
+    <(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' vars.env.example | sort -u) \
+    <(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' vars.env | sort -u))"
+  unset_in_output=""
+  for v in $missing; do
+    if grep -qF -- "\${$v}" <<<"$out"; then unset_in_output="$unset_in_output $v"; fi
+  done
+  if [ -n "$unset_in_output" ]; then
+    echo "ERROR: $f still contains \${VAR} for variable(s) missing from vars.env:$unset_in_output" >&2
+    echo "       add them to vars.env (names and examples in vars.env.example), or rerun with --allow-missing" >&2
+    exit 1
+  fi
+fi
 ph="$(grep -v '^[[:space:]]*#' <<<"$out" | grep -o '<[a-z-]*>' | sort -u | tr '\n' ' ' || true)"
 [ -n "$ph" ] && echo "note: $f still has <placeholders> to edit: $ph" >&2
 case "$mode" in

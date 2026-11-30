@@ -31,6 +31,7 @@ Put every value in `demo.env`, a copy of `demo.env.example`.
 | OGX model id | `DEMO_OGX_MODEL` | `vllm-inference/publishers/llm/models/qwen3-8b` | OGX prefixes `vllm-inference/` to the MaaS model id |
 | Question for OGX | `DEMO_OGX_PROMPT` | `How many pods are running in the namespace $NS? Use the tool.` | Ask something the MCP tool can answer, so OGX records an `invoke_mcp_tool` span |
 | Agent image (disconnected clusters) | `IMAGE` | `registry.example.com/demo/otel-spiffe-python:1` | Must contain the Python OpenTelemetry and SPIFFE libraries |
+| Air-gapped cluster | `IMAGE` (above) or `PIP_INDEX_URL` | `https://pypi.example.internal/simple` | An air-gapped site needs one of the two: the pre-built image mirrored (`images/demo-agent/`; the demo then skips pip), or an internal PyPI mirror for pip (`PIP_TRUSTED_HOST` adds `--trusted-host` for a mirror with an untrusted cert) |
 
 ## Build order
 
@@ -59,10 +60,11 @@ Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is 
 `mcp-gateway` Subscription is already
 done by the control plane; skip it.
 
-### Steps 0–25: apply files 0–22 in this order (step N applies file NN), then 23–25 run the scripts
+### Steps 0–26: apply files 0–23 in this order (step N applies file NN), then 24–26 run the scripts
 
 0. **Keycloak realm** ([GUIDE 0](GUIDE.md#0-prepare-15-min)) — creates the realm's clients, groups and token mappers that every later step trusts.
-   Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`. Import `realm-filled.json` in Keycloak: Realm settings → Action → Partial import (or `kcadm`).
+   Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`.
+   Import it with `./keycloak-realm-import.sh realm-filled.json <realm>`: a whole-file Partial import still does not work on RHBK 26.6 (clientScopes are unsupported and silently dropped — partial import never imports clientScopes), so the script creates the two client scopes (and the two groups) with `kcadm`, then partial-imports only the clients with `ifResourceExists: SKIP`. It is idempotent — existing clients keep their secrets. The groups each carry an explicit `path`, so they would also survive a partial import (without it, RHBK 26.6 throws a NullPointerException in GroupsPartialImport; fixed upstream on main, in no RHBK release). Log the admin in first (`kcadm.sh config credentials`, see the script's header), or set `KEYCLOAK_POD` and `KEYCLOAK_NAMESPACE` to run `kcadm` inside the RHBK pod — there pass `--login` to read the admin credentials from the operator's Secret without printing them (inside the pod kcadm uses a `/tmp` config file, because `HOME=/` is not writable; the script passes it on every call and removes it when the run ends). Console alternative: `./keycloak-realm-import.sh realm-filled.json <realm> --clients-only-file clients-only.json`, create the scopes (`groups`, `ogx-api`) by hand — partial import never imports clientScopes; the groups (`maas-users`, `tracing-viewers`) need no hand work, each carries an explicit `path` and imports fine — then Realm settings → Action → Partial import with `clients-only.json`.
    Check: `curl -skf "$KEYCLOAK_ISSUER/.well-known/openid-configuration"` answers for the realm, and the Clients tab lists the imported clients.
 1. **Workload identity** ([GUIDE 1](GUIDE.md#1-workload-identity-no-downtime-15-min)) — sets the SPIFFE trust domain and cluster name that every later identity object reads.
    Command: `./render.sh manifests/01-ztwim.yaml --check && ./render.sh manifests/01-ztwim.yaml --apply`
@@ -122,7 +124,8 @@ done by the control plane; skip it.
     LokiStack); nothing is sent until step 20.
     Command: `./render.sh manifests/19-logging-operator.yaml --apply` (apply directly: `--check` fails here, because
     the server-side dry run cannot create objects in the `openshift-logging` namespace that this same file creates;
-    step 20's `--check` works).
+    step 20's `--check` works), then approve the InstallPlan (Manual approval holds the version at the tested CSV):
+    `oc get installplan -n openshift-logging` to note the plan name, `oc patch installplan <name> -n openshift-logging --type merge -p '{"spec":{"approved":true}}'`.
     Check: `oc get csv -n openshift-logging` shows the `cluster-logging` CSV Succeeded.
 20. **Log forwarding (optional)** ([FORWARDING](FORWARDING.md#log-lines-optional)) — sends the selected containers' log
     lines to the logging team; set the `LOG_FWD_*` flags and the `LOG_RECEIVER_OTLP_URL` and `LOG_RECEIVER_HTTP_URL` URLs in
@@ -140,11 +143,21 @@ done by the control plane; skip it.
 22. **Lightspeed (optional)** — the console AI assistant, answered by your MaaS model and, through the MCP gateway, by the RHOKP documentation. Apply after 21 (its RAG client gives up if RHOKP was not up at startup; the header says how to recover).
     Command: the MaaS-key curl and the ingress CA ConfigMap from the file header first, then `./render.sh manifests/22-lightspeed.yaml --check && ./render.sh manifests/22-lightspeed.yaml --apply`, then approve the InstallPlan (Manual approval).
     Check: the Lightspeed panel in the console answers, and a question about OpenShift cites the RHOKP documentation.
-23. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
+23. **MLflow (optional)** — the gen AI playground's tracing (Technology Preview) stores the
+    playground's spans in MLflow, next to this demo's Tempo traces; the playground's per-answer
+    View trace button opens the span tree there. The agents' and OGX's own traces stay in Tempo
+    only: the RHOAI 3.5 docs document no path from `data-science-collector` into MLflow for them
+    (the supported agent path into MLflow is the MLflow SDK, described in 23's header).
+    Command: the `oc patch datasciencecluster` (mlflowoperator) and `oc patch odhdashboardconfig`
+    (genAiTracing) commands from the file header first, then set `MLFLOW_ENABLED=true` in
+    `vars.env` and `./render.sh manifests/23-mlflow.yaml --check && ./render.sh manifests/23-mlflow.yaml --apply`
+    Check: `oc get mlflows.mlflow.opendatahub.io mlflow` finds the CR and `oc get pods -n redhat-ods-applications | grep mlflow`
+    shows the server pod Ready; in the playground's Configure dialog, the Enable tracing toggle appears.
+24. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
     Command: `./verify.sh`
-24. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
+25. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
     Command: `./demo-run.sh --dry-run`
-25. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
+26. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
     Command: `./demo-run.sh --pause`
 
 ## Run the demo
@@ -156,8 +169,21 @@ cp demo.env.example demo.env && vi demo.env
 ```
 
 - Log in fresh from a terminal or the console just before the run: a Keycloak-issued login lasts
-  minutes, and an expired token stops the OGX token step. That step prompts once for the demo
-  user's Keycloak password; the script never prints the token.
+  minutes, and an expired token stops the OGX token step. In password mode that step prompts once
+  for the demo user's Keycloak password; the script never prints the token.
+
+### Pick the token mode your Keycloak allows
+
+`ogx-token.sh` gets the OGX token in one of these modes (`OGX_TOKEN_MODE` in `demo.env`, default
+`auto`: device mode when Keycloak advertises the device grant, else a token you already have).
+
+| Mode | What the client needs | Where it works |
+|---|---|---|
+| `device` | the OAuth 2.0 Device Authorization Grant on the demo client (file 00 sets it) | laptop, Dev Spaces, Web Terminal — one approval on any device, then silent refreshes; no browser or localhost needed |
+| `browser` | standard flow + a `127.0.0.1:<port>` redirect URI + the ogx-api audience mapper claiming the ID token (`"id.token.claim": true`) | laptop only — Dev Spaces and the Web Terminal cannot reach the localhost callback |
+| `token` | nothing — bring a token from your site's own flow (`OGX_USER_TOKEN`, `--token-file` or stdin) | laptop, Dev Spaces, Web Terminal |
+| `password` | direct access grants on a (dedicated) client | laptop, Dev Spaces, Web Terminal — no browser, but the weakest posture |
+
 - To watch, open **Observe → Traces** in the console and pick the tempo `data-science-tempomonolithic`
   and tenant `redhat-ods-monitoring`. Widen the
   time range if a trace is missing from the list; raise the trace limit or sort by span count to
@@ -168,6 +194,10 @@ cp demo.env.example demo.env && vi demo.env
 - To show the identity check in the gen AI playground itself, apply `manifests/18-playground-mcp.yaml` and
   follow [Playground: one question, two users](GUIDE.md#playground-one-question-two-users): the same
   question asked as two users, pods for one and forbidden for the other.
+- To show the playground's own traces beside the Tempo traces, apply `manifests/23-mlflow.yaml`
+  (`MLFLOW_ENABLED=true` plus the two patches in its header): toggle Enable tracing in the
+  playground's Configure dialog and View trace opens that response's span tree in MLflow
+  (Technology Preview). The agents' Tempo traces are unchanged.
 
 ## If something fails
 

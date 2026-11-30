@@ -53,11 +53,26 @@ whole demo in one command (`./demo-run.sh --dry-run` shows the plan first).
 | `DEMO_MCP_CONTRAST` | a service account with no RBAC, to show a refused call |
 | `DEMO_MCP_ARGS_GUARDED` | arguments the guardrails should block (step 16) |
 | `DEMO_OGX_URL`, `DEMO_OGX_MODEL`, `DEMO_OGX_PROMPT` | the OGX server, your model (the default is our lab's qwen3-8b) and your question |
+| `OGX_TOKEN_MODE` | how `ogx-token.sh` gets the OGX token: `device` (the device grant on the client), `browser` (standard flow + localhost redirect + ID-token audience), `token` (nothing — bring one), `password` (direct access grants); default `auto` picks device when Keycloak advertises it. All work on the laptop; in Dev Spaces/Web Terminal use `device` or `token` |
+| `IMAGE` | a probe image with `opentelemetry-sdk`, `opentelemetry-exporter-otlp-proto-http` and `spiffe` pre-installed — build one with `images/demo-agent/Containerfile` and mirror it; the probe pods then skip `pip install` (the air-gapped path) |
+| `PIP_INDEX_URL`, `PIP_TRUSTED_HOST` | an internal PyPI mirror for the probe pods' pip, used only when the image lacks the packages; `PIP_TRUSTED_HOST` is passed as `--trusted-host` when the mirror's TLS cert is not trusted |
 
 By default each hop runs as a short-lived pod under the agent's service account: the identities are
 real, the agent's work is staged. To send the request into your own instrumented agent instead, set
 `DEMO_ENTRY_URL` (and optionally `DEMO_ENTRY_METHOD`, `DEMO_ENTRY_BODY`, `DEMO_ENTRY_NAMESPACE`) in
 `demo.env`.
+
+### Pick the token mode your Keycloak allows
+
+`ogx-token.sh` gets the OGX token in one of these modes (`OGX_TOKEN_MODE` in `demo.env`, default
+`auto`: device mode when Keycloak advertises the device grant, else a token you already have).
+
+| Mode | What the client needs | Where it works |
+|---|---|---|
+| `device` | the OAuth 2.0 Device Authorization Grant on the demo client (file 00 sets it) | laptop, Dev Spaces, Web Terminal — one approval on any device, then silent refreshes; no browser or localhost needed |
+| `browser` | standard flow + a `127.0.0.1:<port>` redirect URI + the ogx-api audience mapper claiming the ID token (`"id.token.claim": true`) | laptop only — Dev Spaces and the Web Terminal cannot reach the localhost callback |
+| `token` | nothing — bring a token from your site's own flow (`OGX_USER_TOKEN`, `--token-file` or stdin) | laptop, Dev Spaces, Web Terminal |
+| `password` | direct access grants on a (dedicated) client | laptop, Dev Spaces, Web Terminal — no browser, but the weakest posture |
 
 ## 5. Check both sides
 

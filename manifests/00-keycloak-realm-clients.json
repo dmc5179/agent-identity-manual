@@ -1,6 +1,7 @@
 {
   "_comment": [
-    "Step 0 (in the external Keycloak, before anything else). Partial import: Realm settings -> Action -> Partial import, or kcadm.",
+    "Step 0 (in the external Keycloak, before anything else). Import with ./keycloak-realm-import.sh RENDERED_FILE REALM: a whole-file Partial import does NOT work on RHBK 26.6 (clientScopes are unsupported and silently dropped - partial import never imports clientScopes), so the script creates the client scopes and groups with kcadm, then partial-imports only the clients (ifResourceExists SKIP; idempotent). Each group carries an explicit \"path\": without it, GroupsPartialImport throws a NullPointerException (upstream keycloak/keycloak#53934, fixed by PR #54029 on main/27, in no RHBK release as of 2026-11); with the path set, groups import fine, also through the console's Partial import.",
+    "Console alternative: ./keycloak-realm-import.sh RENDERED_FILE REALM --clients-only-file clients-only.json, create the two client scopes (groups, ogx-api) by hand (partial import never imports clientScopes; the groups need no hand work - each has an explicit \"path\" and imports fine), then Realm settings -> Action -> Partial import with clients-only.json.",
     "Replace ${...} by hand or with envsubst (see vars.env.example). Client secrets: let Keycloak generate them, then create the OpenShift Secrets named in 04 and 05.",
     "Shape is what worked on a test realm (OpenShift 4.22, RHOAI 3.5.2, 2026-11).",
     "groups mapper: full.path=false so a group claim is 'maas-users', not '/maas-users'.",
@@ -8,6 +9,8 @@
     "argocd: no PKCE requirement - Argo CD's server-side flow sends no code_challenge_method, so setting one fails every sign-in. Its groups claim comes from the groups client scope, which Argo CD requests by name; a realm without that scope rejects the sign-in.",
     "Audience mappers: the API server (04) accepts tokens whose aud contains a listed client; OGX (10) checks KEYCLOAK_OGX_AUDIENCE.",
     "ogx-api: an optional client scope of the CLI client (verified on a test realm 2026-11). OGX accepts only tokens whose aud includes KEYCLOAK_OGX_AUDIENCE, and the scope's audience mapper adds that audience when, and only when, the caller asks for scope 'openid ogx-api' - so plain sign-in tokens are unchanged. The CLI client carries no per-client ogx audience mapper; the scope is its only source.",
+    "Client scopes on partial import: on RHBK 26.6, a client whose import JSON lists ANY scopes (defaultClientScopes or optionalClientScopes) gets NO realm default client scopes - seen live with the CLI client, which set only optionalClientScopes [ogx-api] and got no defaults, so its tokens had no preferred_username (the claim 04's claimMappings.username.claim maps to the username) and oc login through it failed. Any client that lists scopes must list every realm default it wants (web-origins, acr, roles, profile, basic, email): the CLI client now does; the argocd client already listed scopes and was missing acr and basic. The console and gateway clients list no scopes at all, so they keep the realm defaults (verified live).",
+    "Device grant: the CLI client carries oauth2.device.authorization.grant.enabled=true for the demo token (ogx-token.sh device/auto mode; once it is on, discovery advertises device_authorization_endpoint). directAccessGrantsEnabled stays false, so a customer who disallows the device grant mints the token another way: ogx-token.sh token mode (a token from their own flow), browser mode (standard flow + a 127.0.0.1:<port> redirect URI; the ogx-api-audience mapper then also needs \"id.token.claim\": true, because oc get-token returns the ID token) or password mode against their own client with direct access grants enabled. The device grant needs RHBK >= 26.6.8 (CVE-2026-105305 and CVE-2026-88770 are fixed there).",
     "Token lifespan: 5 minutes is fine, but the RHOAI gateway cookie.refresh must be lower (05).",
     "Agent acting for a user: Keycloak standard token exchange (RFC 8693) on the agent's client. Not shown; no Red Hat-documented pattern with ZTWIM yet (RHAISTRAT-2932). If you enable it, use RHBK 26.6.z; long exchange chains fail on older builds (RHBK-3492)."
   ],
@@ -29,12 +32,14 @@
       "clientId": "${KEYCLOAK_CLI_CLIENT}",
       "publicClient": true,
       "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
       "redirectUris": ["http://localhost:8080", "http://localhost:8080/*", "http://localhost:8090", "http://localhost:8090/*"],
-      "attributes": {"pkce.code.challenge.method": "S256"},
+      "attributes": {"pkce.code.challenge.method": "S256", "oauth2.device.authorization.grant.enabled": "true"},
       "protocolMappers": [
         {"name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
          "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"}}
       ],
+      "defaultClientScopes": ["web-origins", "acr", "roles", "profile", "basic", "email"],
       "optionalClientScopes": ["ogx-api"]
     },
     {
@@ -56,7 +61,7 @@
       "directAccessGrantsEnabled": false,
       "redirectUris": ["https://${ARGOCD_HOST}/auth/callback", "http://localhost:8085/auth/callback"],
       "webOrigins": ["https://${ARGOCD_HOST}"],
-      "defaultClientScopes": ["profile", "email", "roles", "web-origins", "groups"],
+      "defaultClientScopes": ["web-origins", "acr", "roles", "profile", "basic", "email", "groups"],
       "protocolMappers": [
         {"name": "aud-self", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
          "config": {"included.client.audience": "${KEYCLOAK_ARGOCD_CLIENT}", "id.token.claim": "false", "access.token.claim": "true"}}
@@ -83,5 +88,5 @@
       ]
     }
   ],
-  "groups": [{"name": "maas-users"}, {"name": "tracing-viewers"}]
+  "groups": [{"name": "maas-users", "path": "/maas-users"}, {"name": "tracing-viewers", "path": "/tracing-viewers"}]
 }

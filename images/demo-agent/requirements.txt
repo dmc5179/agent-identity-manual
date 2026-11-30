@@ -1,0 +1,6 @@
+# The three packages the demo's probe pods need (demo-trace.sh, show-identity.sh,
+# examples/agent-b). Pinned for a reproducible build; keep the two opentelemetry pins on the
+# same minor version, and update them together.
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+spiffe==0.4.0

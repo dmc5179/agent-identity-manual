@@ -1,0 +1,11 @@
+# Demo agent image for air-gapped clusters: the demo's Python packages, pre-installed, so the
+# probe pods skip their pip install (they import-check first) and need no network at run time.
+# Build where PyPI is reachable, push to the site's mirror registry, and set
+# IMAGE=<mirror>/demo-agent:<tag> in demo.env. See README.md next to this file.
+FROM registry.access.redhat.com/ubi9/python-312
+
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --requirement /tmp/requirements.txt \
+    && rm -f /tmp/requirements.txt
+
+# The base image already runs as a non-root user (UID 1001); nothing to add.

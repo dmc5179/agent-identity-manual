@@ -1,0 +1,156 @@
+# Step 23 (OPTIONAL, MLFLOW_ENABLED=true): MLflow beside the identity traces. The gen AI
+# playground's tracing (Technology Preview) stores the playground's spans in MLflow, and the
+# per-answer View trace button opens the span tree there. The demo's own identity traces
+# (user -> agent -> agent -> OGX) do NOT go to MLflow: they stay on OpenShift AI's collector
+# data-science-collector and its Tempo (07, 08). The RHOAI 3.5 documentation documents no path
+# from the collector into MLflow for other spans, no OTLP endpoint on the MLflow server, and no
+# OGX-to-MLflow telemetry, so 10, 13 and demo-trace.sh change nothing for the Tempo traces.
+#
+# What is GA and what is Technology Preview:
+#   - GA: the MLflow component and server (MLflow 3.14.0, x86_64; the supported-configs article
+#     lists MLflow as unavailable on ARM and Technology Preview on ppc64le/s390x), the MLflow SDK
+#     with the kubernetes-namespaced authentication plugin (SDK >= 3.11; the deployed server is
+#     3.13.0 per the compatibility table), and the mlflow-operator-mlflow-integration ClusterRole.
+#   - Technology Preview: the genAiTracing dashboard flag (dashboard configuration options table)
+#     and playground tracing (the playground doc's tracing chapters carry the TP warning; its
+#     overview chapter labels the View trace button Developer Preview, as does 18's header).
+#     Nothing customer-facing should depend on it.
+#
+# Prerequisites:
+#   - 07 applied: the DSCInitialization monitoring patch from its header (OpenShift AI's collector
+#     data-science-collector and Tempo store in redhat-ods-monitoring). The playground doc makes
+#     the platform observability stack a prerequisite (Administer 12.1), and its tracing
+#     troubleshooting requires the data-science-collector-collector pod to be running.
+#   - The mlflowoperator component Managed. Its default is Removed (Working with MLflow 4.2) and
+#     no file here does this; run once, before applying this file:
+#       oc patch datasciencecluster default-dsc --type=merge \
+#         -p '{"spec":{"components":{"mlflowoperator":{"managementState":"Managed"}}}}'
+#     Check (doc 4.2's field does not exist on 3.5.2; the DSC condition is what the live
+#     cluster carries):
+#       oc get datasciencecluster default-dsc \
+#         -o jsonpath='{.status.conditions[?(@.type=="MLflowOperatorReady")].status}'   # True
+#       oc get pods -n redhat-ods-applications -l app=mlflow-operator --field-selector status.phase=Running
+#   - A playground (18's project) to see the traces in: its Enable tracing toggle appears only
+#     after the genAiTracing patch below, and tracing is opt-in per playground session.
+#
+# The genAiTracing flag (Technology Preview; dashboard configuration options,
+# spec.dashboardConfig.genAiTracing, default false). Run once, like the patch above:
+#   oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications --type=merge \
+#     -p '{"spec":{"dashboardConfig":{"genAiTracing":true}}}'
+# The namespace defaults to redhat-ods-applications unless the DSCI customizes it. Wait up to two
+# minutes for the dashboard to refresh, then open Configure playground and look for the toggle.
+#
+# Apply (the two patches above first; MLFLOW_ENABLED=true in vars.env):
+#   ./render.sh manifests/23-mlflow.yaml --check   then   ./render.sh manifests/23-mlflow.yaml --apply
+#
+# What this file creates:
+#   - The MLflow CR. It is cluster-scoped and must be named mlflow (doc 2.1), so a cluster has
+#     exactly one instance; the operator deploys it from redhat-ods-applications. The body is the
+#     doc's minimal development/test option: SQLite plus a 10Gi PVC. The doc warns that artifact
+#     serving is not supported with a file:// artifactsDestination together with spec.storage; for
+#     production use S3 and PostgreSQL instead (the commented alternative at the end).
+#     Doc conflict, live CRD wins: on RHOAI 3.5.2 the CRD refuses the doc's minimal body until
+#     serveArtifacts: true is set (see the comment in the CR below), although ch. 2 says artifact
+#     serving is not supported in this mode. Verified live: with it, the server pod ran 2/2.
+#     Doc conflict to know about: section 2.1 says the MLflow resource is cluster-scoped, but the
+#     chapter 2 procedure example also sets metadata.namespace: redhat-ods-applications. This file
+#     follows 2.1 (no namespace); if oc rejects the object as namespaced, add that namespace line.
+#   - A RoleBinding for the demo agents' service accounts to the ClusterRole
+#     mlflow-operator-mlflow-integration (doc 2.2: data-plane access without edit/delete; the
+#     server checks every API call with a SelfSubjectAccessReview against the caller's token, doc
+#     2.3, and the workspace is the caller's namespace). This is the supported, GA way for a pod
+#     to write to MLflow - the SDK, not OTLP. It is not needed for the playground traces; only
+#     for the SDK below. demo-no-rbac is deliberately NOT bound (13: no RoleBindings, ever).
+#
+# If you want the agents to log their own runs and traces into MLflow (GA, but a separate store
+# from Tempo - the dashboard shows it under Develop & train -> Experiments (MLflow); the GenAI
+# workflow view has Overview, Traces and Sessions tabs, doc 5):
+#   - The agent image needs the SDK: pip install "mlflow[kubernetes]>=3.11". The default image in
+#     13 does not have it, so this is a change to the image you supply, not to this repository.
+#   - In 13's agent containers, add two env entries:
+#       - name: MLFLOW_TRACKING_URI
+#         value: https://<dashboard-route-host>/mlflow   # doc 4.7.2: the GatewayAPI public endpoint
+#       - name: MLFLOW_TRACKING_AUTH
+#         value: kubernetes-namespaced
+#     In a pod, the plugin reads the mounted service account token and sets the workspace to the
+#     service account's namespace (doc ch. 3), which the RoleBinding above authorizes. What the
+#     SDK writes lands in the agent namespace's MLflow workspace, not in Tempo, and carries none
+#     of this demo's span attributes (user.id, spiffe.id) - Tempo keeps the identity story.
+#   - OGX (10): no change. The OGX 3.5 documentation (Build AI/Agentic Applications with OGX) has
+#     no MLflow or telemetry-destination section; OGX traces go to data-science-collector as in 10.
+#
+# Checks:
+#   - oc get mlflows.mlflow.opendatahub.io mlflow -o name                       # the CR exists
+#   - oc get pods -n redhat-ods-applications | grep mlflow   # server pod Running and Ready
+#   - ./verify.sh                                        # one MLflow line
+#   - In the playground: toggle Enable tracing, send a chat, View trace opens MLflow. The root
+#     span's service is gen-ai-bff with mlflow.spanInputs / mlflow.spanOutputs attributes
+#     (playground doc ch. 11). If the button is missing, check the collector pod and the two patches.
+#
+# Docs (Red Hat 3.5 only; no community or upstream instructions):
+#   - Working with MLflow: ch. 2 (install, CR), 2.1-2.3 (parameters, cluster roles, RBAC model),
+#     ch. 3 (SDK and auth), 4.2 (enable the component), 5 (experiments)
+#     https://access.redhat.com/documentation/en-us/red_hat_openshift_ai_self-managed/3.5/html-single/working_with_mlflow/index
+#   - Experimenting with models in the gen AI playground: ch. 1, 3, 10, 11 (tracing)
+#     https://access.redhat.com/documentation/en-us/red_hat_openshift_ai_self-managed/3.5/html-single/experimenting_with_models_in_the_gen_ai_playground/index
+#   - Configure user access, storage, and telemetry: 2.3 dashboard configuration options
+#     (spec.dashboardConfig.genAiTracing)
+#     https://access.redhat.com/documentation/en-us/red_hat_openshift_ai_self-managed/3.5/html-single/managing_resources/index
+#   - Administer OpenShift AI: 12.1 (enable the observability stack), 12.5 (external tracing) -
+#     the basis of 07; the platform observability stack the playground prerequisites name
+#   - Supported configurations: https://access.redhat.com/articles/rhoai-supported-configs
+#     (MLflow GA 3.14.0 in RHOAI 3.5)
+# Status: applied live on our FIPS test cluster (RHOAI 3.5.2, 2026-11-29): the CRD rejected the
+# docs' minimal body until serveArtifacts: true was added (see the CR), then the server pod ran
+# 2/2. The playground-tracing behaviour itself is from the docs, not re-tested there.
+---
+# @if MLFLOW_ENABLED
+apiVersion: mlflow.opendatahub.io/v1
+kind: MLflow
+metadata:
+  name: mlflow                       # cluster-scoped, must be named mlflow (doc 2.1): one per cluster
+spec:
+  storage:                           # the doc's minimal development/test option (ch. 2)
+    accessModes:
+      - ReadWriteOnce
+    resources:
+      requests:
+        storage: 10Gi
+  backendStoreUri: "sqlite:////mlflow/mlflow.db"
+  artifactsDestination: "file:///mlflow/artifacts"
+  # The live CRD (RHOAI 3.5.2) rejects the docs' minimal spec without this line: "serveArtifacts
+  # must be enabled when artifactsDestination uses file-based storage (file:// prefix)" (and it
+  # wants defaultArtifactRoot when serveArtifacts is not true). This contradicts the "Working
+  # with MLflow" ch. 2 note ("Artifact serving is not supported when spec.artifactsDestination
+  # uses a file:// path together with spec.storage"); on 3.5.2 the live CRD wins - with
+  # serveArtifacts: true the CR applied and the server pod ran 2/2 on our FIPS test cluster.
+  serveArtifacts: true
+---
+# The supported (GA) way for the demo agents to write to MLflow: the MLflow SDK with
+# kubernetes-namespaced auth. The operator creates this ClusterRole; binding it with a RoleBinding
+# scopes the access to this namespace (doc 2.2). demo-no-rbac stays unbound on purpose (13).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agents-mlflow-integration
+  namespace: ${AGENT_NAMESPACE}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mlflow-operator-mlflow-integration
+subjects:
+  - kind: ServiceAccount
+    name: agent-a
+    namespace: ${AGENT_NAMESPACE}
+  - kind: ServiceAccount
+    name: agent-b                    # the example chain's last agent (13); add your own agents here
+    namespace: ${AGENT_NAMESPACE}
+# S3 alternative for production (doc ch. 2 and 3.6; SQLite and file:// are dev/test only):
+#   oc create secret generic mlflow-s3-credentials -n redhat-ods-applications \
+#     --from-literal=AWS_ACCESS_KEY_ID=<access-key> \
+#     --from-literal=AWS_SECRET_ACCESS_KEY=<secret-key>
+#   (an optional endpoint field covers non-AWS S3; see the doc's ch. 2 Secret example)
+# then change the CR above: backendStoreUri to a PostgreSQL URI (doc 3.6: PostgreSQL for
+# production) and artifactsDestination to an s3:// URI. With serveArtifacts, see doc 2.1 for
+# defaultArtifactRoot (artifacts land under <default_artifact_root>/workspaces/<project_name>).
+# @endif

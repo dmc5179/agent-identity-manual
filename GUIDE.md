@@ -15,8 +15,25 @@ cp vars.env.example vars.env && vi vars.env       # cluster, Keycloak, trust dom
 chmod +x render.sh verify.sh trace-query.sh
 ```
 
-- **Keycloak**: fill the realm template with `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`
-  and import `realm-filled.json` (Realm settings → Action → Partial import), then note
+- **Keycloak**: fill the realm template with `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`,
+  then import it with `./keycloak-realm-import.sh realm-filled.json <realm>` (see the script's
+  header comment). Do not use a whole-file Partial import: on RHBK 26.6 it silently drops the
+  `clientScopes` (partial import never imports clientScopes), so the script
+  creates the two
+  client scopes (and the two groups) with `kcadm` and partial-imports only the clients
+  (`ifResourceExists: SKIP`; idempotent — existing clients keep their secrets). Each group
+  carries an explicit `path`, so groups import fine even through a partial import (without the
+  path, RHBK 26.6 throws a NullPointerException in GroupsPartialImport; fixed upstream on main,
+  in no RHBK release). Log the admin in
+  first with `kcadm.sh config credentials`, or set `KEYCLOAK_POD` and `KEYCLOAK_NAMESPACE` to run
+  `kcadm` inside the RHBK pod, adding `--login` to read the admin user and password from the
+  operator's Secret without printing them (inside the pod kcadm needs a config file under `/tmp`,
+  because `HOME=/` is not writable; the script passes `--config` on every call and removes the
+  file when the run ends). Console alternative: `./keycloak-realm-import.sh realm-filled.json
+  <realm> --clients-only-file clients-only.json` writes a clients-only partial-import file —
+  create the scopes (`groups`, `ogx-api`) by hand (partial import never imports clientScopes;
+  the groups `maas-users` and `tracing-viewers` need no hand work, each carries an explicit
+  `path` and imports fine), then Realm settings → Action → Partial import with that file. Then note
   the console and gateway client secrets.
 - **Decide the trust domain now.** It cannot be changed later without rebuilding SPIRE.
 - Every step: `./render.sh FILE --check` first, then `./render.sh FILE --apply`.
@@ -24,14 +41,17 @@ chmod +x render.sh verify.sh trace-query.sh
 ### On a FIPS cluster
 
 Red Hat does not support ZTWIM on a FIPS cluster (KB 7144070). "Not supported" means no Red Hat
-support there, not that it is blocked: whether it would install and run is untested (RFE-9293).
+support there, not that it is blocked: our OpenShift 4.22 FIPS test cluster ran it anyway —
+ZTWIM 1.1.3 installed and 01–03 applied (2026-11-29; README, "What was checked") — but it stays
+unsupported (RFE-9293).
 Raise it before you plan the demo around agent SPIFFE identities.
 
 Without ZTWIM there is no SPIFFE. What still works (it authenticates people and service accounts,
 never SPIFFE):
 
-- Keycloak sign-in for the console, `oc` and the RHOAI dashboard (04, 05; RHBK in FIPS mode is
-  unverified), MaaS (06) and the OGX hop with Keycloak tokens (10), and traces with `user.id` (07–09).
+- Keycloak sign-in for the console, `oc` and the RHOAI dashboard (04, 05; RHBK in FIPS mode verified
+  live: 26.6 with a custom FIPS image — see README, "What was checked"), MaaS (06) and the OGX hop
+  with Keycloak tokens (10), and traces with `user.id` (07–09).
 - The MCP gateway authenticating agents by their **service account token** through TokenReview, and
   the MCP server for Red Hat OpenShift applying each account's own RBAC (15): the allowed and
   refused contrast still works. This is the one check the platform itself enforces.
@@ -206,8 +226,11 @@ unset OGX_DB_PW
 ```
 
 If your workstation cannot reach the database server (the MaaS RDS instance is private), run the
-SQL from a one-shot pod in the cluster instead: the admin password travels in a temporary Secret
-that psql reads as `PGPASSWORD`, the SQL goes to the pod on stdin, and you delete the Secret after.
+SQL from a short-lived pod in the cluster instead. The one-shot `oc run ... --rm -i` form timed out
+attaching on the live cluster: the pod started, the attach failed, and `--rm` deleted it before psql
+ran anything. Start a sleeping pod, wait for it to go Ready, `oc exec` the SQL in, then delete
+everything: the admin password travels in a temporary Secret that psql reads as `PGPASSWORD`, the
+SQL goes to the pod on stdin, and the pod, the Secret and the SQL file are removed afterwards.
 
 ```bash
 SQL=$(mktemp)               # private temp file (mode 600), outside any repository
@@ -216,16 +239,45 @@ read -rp 'PostgreSQL admin user: ' ADMIN_USER
 read -rsp 'PostgreSQL admin password: ' ADMIN_PW; echo
 printf '%s' "$ADMIN_PW" | oc create secret generic ogx-db-bootstrap -n "$OGX_NAMESPACE" --from-file=PGPASSWORD=/dev/stdin
 unset ADMIN_PW
-oc run ogx-db-bootstrap -n "$OGX_NAMESPACE" --rm -i --quiet --restart=Never \
-  --image=registry.redhat.io/rhel9/postgresql-16 \
-  --overrides="{\"spec\":{\"containers\":[{\"name\":\"psql\",\"command\":[\"/bin/bash\",\"-c\"],\"args\":[\"psql 'sslmode=require host=${OGX_DB_HOST} user=${ADMIN_USER} dbname=postgres' -v ON_ERROR_STOP=1 -X\"],\"envFrom\":[{\"secretRef\":{\"name\":\"ogx-db-bootstrap\"}}]}]}}" \
-  < "$SQL"
+POD="ogx-db-bootstrap-$RANDOM"
+oc apply -n "$OGX_NAMESPACE" -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${POD}
+spec:
+  restartPolicy: Never
+  containers:
+  - name: psql
+    image: registry.redhat.io/rhel9/postgresql-16
+    command: ["sleep", "600"]              # 10 minutes to run the psql calls, then it exits itself
+    envFrom:
+    - secretRef:
+        name: ogx-db-bootstrap             # PGPASSWORD for psql
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+      seccompProfile:
+        type: RuntimeDefault
+EOF
+CONNINFO="sslmode=require host=${OGX_DB_HOST} user=${ADMIN_USER} dbname=postgres"
+oc wait -n "$OGX_NAMESPACE" --for=condition=Ready "pod/${POD}" --timeout=120s
+oc exec -i -n "$OGX_NAMESPACE" "$POD" -- psql "$CONNINFO" -v ON_ERROR_STOP=1 -X < "$SQL"
+# verify: the role and database names only - expect "ogx" twice, and nothing if it did not apply
+oc exec -n "$OGX_NAMESPACE" "$POD" -- psql "$CONNINFO" -X -tA \
+  -c "SELECT rolname FROM pg_roles WHERE rolname = 'ogx'" \
+  -c "SELECT datname FROM pg_database WHERE datname = 'ogx'"
+oc delete pod -n "$OGX_NAMESPACE" "$POD"
 oc delete secret ogx-db-bootstrap -n "$OGX_NAMESPACE"
 rm -f "$SQL"
 ```
 
-If the pod prints nothing and exits 0 without creating the role, run it again: `oc run -i` can drop
-input sent before it attaches. The temp file carries the ogx password; the last line removes it.
+If the `oc wait` times out, remove the leftovers before rerunning (`oc delete pod -n
+"$OGX_NAMESPACE" "$POD"; oc delete secret ogx-db-bootstrap -n "$OGX_NAMESPACE"`); the pod also
+exits by itself once the 600 s sleep ends. The temp file carries the ogx password; the last line
+removes it.
 
 **Before 10: the OGX MaaS key.** Mint it as a MaaS user (a member of the `maas-users` group) and
 store it straight into Secret `ogx-maas-key`, key `apikey`. `<model>` is the MaaS model OGX calls
@@ -234,10 +286,18 @@ in your runbook. `jq -j` keeps the newline out of the key.
 
 ```bash
 curl -sS -X POST "https://maas.$APPS_DOMAIN/maas-api/v1/api-keys" \
-  -H "Authorization: Bearer $(oc whoami -t)" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $(./ogx-token.sh --for api)" -H 'Content-Type: application/json' \
   -d '{"name":"ogx","expiresIn":"2160h","subscription":"<model>-default"}' | jq -j .key \
   | oc create secret generic ogx-maas-key -n "$OGX_NAMESPACE" --from-file=apikey=/dev/stdin
 ```
+
+The API server authorizes that call, and it accepts only tokens whose `aud` is one of its
+configured OIDC client audiences (04: openshift-console, oc-cli, rhoai-gateway). `./ogx-token.sh
+--for api` returns the ID token from the same device/refresh/password flow — its `aud` is the CLI
+client (`KEYCLOAK_CLI_CLIENT`), with a `preferred_username` the API server maps to a user, so the
+key is created as that user. The OGX token (plain `./ogx-token.sh`, `aud` `ogx-api`) is refused
+here, and so is `oc whoami -t` when `oc` logs in through the oc-oidc exec plugin; a token from an
+`oc login --token=<token>` session works too.
 
 ```bash
 oc get configmap default-ingress-cert -n openshift-config-managed \
@@ -396,7 +456,8 @@ the request with 401 and the span shows the refusal, which is a useful negative 
 (`DEMO_OGX_MCP=1`) hands OGX the MCP gateway as a tool server, so OGX produces `list_mcp_tools` and
 `invoke_mcp_tool` spans in the same trace — a prompt that needs no tool produces `list_mcp_tools`
 only; OGX's service account then needs the gateway RBAC the agents have (the `ogx-mcp-view`
-RoleBinding in 13 grants it, once its service account name is filled in — the file says how to find it). The tools entry the
+RoleBinding in 13 grants it to `OGX_SERVICE_ACCOUNT`, the OGX operator's ServiceAccount —
+`ogx-sa` on our cluster, confirmed live). The tools entry the
 script builds follows what OGX accepts: the gateway credentials go in `authorization` (the bare
 token), an `Authorization` key under `headers` is rejected with 400, and without credentials the
 gateway answers 401 and OGX passes the refusal on. `server_url` must be the gateway's public https

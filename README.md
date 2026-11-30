@@ -68,10 +68,11 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 16 | `manifests/16-nemo-mcp-guardrails.yaml` (optional) | 15; the TrustyAI component Managed in the DataScienceCluster | no |
 | 17 | `manifests/17-console-dashboards.yaml` (optional) | 9 (COO), RHOAI MaaS | no |
 | 18 | `manifests/18-playground-mcp.yaml` (optional) | 15 (MCP gateway); a tool-calling model and a playground in one project | no |
-| 19 | `manifests/19-logging-operator.yaml` (optional) | – (the step installs the Red Hat OpenShift Logging 6.6 operator; no LokiStack) | no |
+| 19 | `manifests/19-logging-operator.yaml` (optional) | – (the step installs the Red Hat OpenShift Logging 6.6 operator; no LokiStack); InstallPlan approval (Manual, pinned to `cluster-logging.v6.6.2`) | no |
 | 20 | `manifests/20-log-forwarder.yaml` (optional) | 19 Ready; the `LOG_FWD_*` flags and `LOG_RECEIVER_*` URLs in `vars.env` | no |
 | 21 | `manifests/21-rhokp.yaml` (optional) | an RHOKP access key; apply **before 15** when `MCP_RHOKP=true` | no |
 | 22 | `manifests/22-lightspeed.yaml` (optional) | 21 Ready (RAG client gives up otherwise); the MaaS key Secret and ingress CA ConfigMap from the header; InstallPlan approval | no |
+| 23 | `manifests/23-mlflow.yaml` (optional, `MLFLOW_ENABLED`) | 7; the `mlflowoperator` DSC patch and the `genAiTracing` patch from the header (both typed by hand) | no |
 
 ZTWIM first, then SPIRE, as SPIRE reads the trust domain and cluster name from the ZTWIM resource.
 If you plan to use SPIRE as the Service Mesh CA (14), set `CREATE_ONLY_MODE=true` on the ZTWIM
@@ -98,6 +99,7 @@ files: each file gives the `oc create secret` command.
 
 | File | Checked how |
 |---|---|
+| FIPS retest | Verified live on our OpenShift 4.22 **FIPS** test cluster (2026-11-29; RHOAI 3.5.2, RHCL 1.5, ZTWIM 1.1.3, RHBK 26.6 with a custom FIPS image): 00 (via `keycloak-realm-import.sh`), 01–03, 04–05, 06, 07–09, 10, 11, 13, 15, 16, 19–20, 21, 22, 23, and the full `demo-run.sh` (chain, contrast refused, OGX hop HTTP 200). Not verified: 17, 18 |
 | 01, 02, 03, 13 | Applied on our lab (OCP 4.22.18, ZTWIM 1.1.3), 2026-11-24. An agent pod received X.509 and a 5-minute JWT-SVID; the JWT issuer matched SPIRE's discovery endpoint. Test resources deleted afterwards |
 | 04, 05 | **Applied on our lab 2026-11-24** (OCP 4.22.18, RHOAI 3.5.2) to switch it to an in-cluster Keycloak, permanently: API server rollout, `oc` and console login with Keycloak tokens, RHOAI dashboard through Keycloak (cookie refresh 4m), MaaS keys minted with Keycloak tokens. Found and fixed: the placeholder CA ConfigMap in 04. Seen: the console's Copy login command omits `--oidc-certificate-authority`/`--callback-port`; the Web Terminal token expires after 5 minutes (WTO-660) |
 | Dev Spaces (GUIDE) | Applied on the lab 2026-11-25: `devspaces` client and audience, `networking.auth`; Keycloak login works. Workspaces get a kubeconfig with the user's token, not refreshed (works ~5 min) |
@@ -105,14 +107,15 @@ files: each file gives the `oc create secret` command.
 | 07, 08, 09 | 07 applied on our lab 2026-11-28 (RHOAI 3.5.2): the DSCInitialization patch deployed OpenShift AI's collector and Tempo; with the RHAI-110509 workaround a span sent to data-science-collector was readable through the Tempo gateway. 08, 09 applied 2026-11-24 (OTel 0.158, COO 1.5.5): a trace showed user -> agent A -> agent B with both SPIFFE IDs and the user carried in baggage |
 | 11 | Server-side dry run and the same spec Ready on our lab (RHCL 1.5.0, 2026-11-28) |
 | 14 | From the Red Hat docs only; Service Mesh is not on our lab |
-| 19, 20 | Verified on our lab 2026-11-28 (Logging 6.6.2): applied with all five flags on. Seen: 19's server-side dry run fails (it cannot create the `openshift-logging` objects the file itself creates), so apply it directly; the collector DaemonSet ran one pod per node (6), each requesting 500m CPU and 64Mi, which pushed an OGX pod off the existing workers and the autoscaler added a worker; in a few minutes the forwarder sent openshift-ingress gateway pods 2,915 records, `mcp-gateway` 726 (712 from `nemo-guardrails`), `kuadrant-system` 318 (Authorino), the agent namespace 10 and OGX 647, 16 of the OGX OTLP records with a structured TraceId (the demo run's trace ID among them); the router and istiod were dropped by the pod-name filter |
+| 19, 20 | Verified on our lab 2026-11-28 (Logging 6.6.2): applied with all five flags on. Seen: 19's server-side dry run fails (it cannot create the `openshift-logging` objects the file itself creates), so apply it directly; the collector DaemonSet ran one pod per node (6), each requesting 500m CPU and 64Mi, which pushed an OGX pod off the existing workers and the autoscaler added a worker; in a few minutes the forwarder sent openshift-ingress gateway pods 2,915 records, `mcp-gateway` 726 (712 from `nemo-guardrails`), `kuadrant-system` 318 (Authorino), the agent namespace 10 and OGX 647, 16 of the OGX OTLP records with a structured TraceId (the demo run's trace ID among them); the router and istiod were dropped by the pod-name filter. 19's Subscription is now Manual (`startingCSV: cluster-logging.v6.6.2`): approve the InstallPlan |
 | `demo-trace.sh` MCP step | Run on the lab 2026-11-25 with and without `--mcp-tool`: the last agent's `tools/call` through the Connectivity Link 1.5 MCP gateway to the MCP server for Red Hat OpenShift, authenticated as the agent's service account; the server applied the agent's own RBAC |
-| `demo-run.sh` | Verified offline: `bash -n`, `shellcheck` with 0 warnings, `--help`, and the step flow (full run, `--dry-run`, `--skip-ogx`, `--step 3`, a failing step) against stub helpers. Not yet run against the lab |
+| `demo-run.sh` | Verified offline: `bash -n`, `shellcheck` with 0 warnings, `--help`, and the step flow (full run, `--dry-run`, `--skip-ogx`, `--step 3`, a failing step) against stub helpers. Run live end-to-end on the FIPS test cluster (2026-11-29): the chain, the contrast run refused, and the OGX hop HTTP 200 |
 | `show-identity.sh` | Verified offline: `bash -n`, `shellcheck` with 0 warnings, and the inline Python against a fake JWT (claims, remaining lifetime, no token or signature printed) and a stub `oc` (default target from `demo.env`, `--help`, a failed login). The SPIFFE ID fallback path is exercised; a live py-spiffe fetch is not (needs a cluster) |
 | TRACE-FORMAT.md | OTLP structure from a real trace read back from Tempo; OGX span names read from the OGX 3.5.2 server image and confirmed against live OGX traces (2026-11-27); metric names read from the image |
 | 16 | Applied and tested on our lab (2026-11-28, OpenShift 4.22, RHOAI 3.5.2, RHCL 1.5): a normal tool call passes, one with an email address in its arguments is refused with 403 "blocked by guardrails". NeMo Service `nemo-guardrails` port 80, `enable-auth: false`; PERSON detection left out after it blocked an ordinary pod list. |
 | 17 | Patch targets and fields from the RHOAI 3.5 docs and `oc explain` on 3.5.2; the four queries are metrics that carried data on the lab's user-workload monitoring (2026-11-27). Not applied: copy the datasource from `dashboard-3-maas-usage-admin` first (the file says how) |
 | 18 | The ConfigMap entry format, the MCP tab flow, gateway acceptance of `ogx-token.sh` tokens, and the per-user RBAC result were checked on our lab (RHOAI 3.5.2, 2026-11-27), from the RHOAI 3.5 playground docs. The OGXServer TLS patch is not verified: the dashboard creates and may rewrite that object (check: in the file) |
+| 23 | Applied live on our FIPS test cluster (2026-11-29, RHOAI 3.5.2): the CRD rejected the docs' minimal body until `serveArtifacts: true` was added ("serveArtifacts must be enabled when artifactsDestination uses file-based storage (file:// prefix)"; it also wants `defaultArtifactRoot` when `serveArtifacts` is not true), contradicting the "Working with MLflow" ch. 2 note — the live CRD wins; with it the server pod ran 2/2. Still docs-only: the playground tracing chapters, the supported-configs article, and the routing (agent and OGX traces stay on `data-science-collector` → Tempo; the documented agent path into MLflow is the SDK (GA), not OTLP) |
 
 ## Sources
 
@@ -120,5 +123,7 @@ files: each file gives the `oc create secret` command.
 - OCP 4.22 *Authentication and authorization*, ch. 8 (direct external OIDC)
 - RHOAI 3.5 *Administer OpenShift AI*, ch. 10; *Govern LLM access with Models-as-a-Service*; *Build
   AI/Agentic Applications with OGX*
+- RHOAI 3.5 *Working with MLflow*; *Experimenting with models in the gen AI playground* (tracing);
+  *Configure user access, storage, and telemetry* (dashboard options; see 18, 23)
 - Red Hat build of OpenTelemetry, Tempo, Cluster Observability Operator, OSSM 3 docs (see 07–09, 13, 16)
 - Red Hat Jira, swept 2026-11-24 for known issues (cited in each file)
