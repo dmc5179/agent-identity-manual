@@ -48,6 +48,30 @@ else
   echo "    not installed"
 fi
 
+# check_mlflow_pods - readiness check for the mlflow workload pods. stdin: `oc get pods
+# --no-headers` lines (NAME READY STATUS ...). $1 lists pod names owned by a Job (e.g. the
+# database-migration pod); those and Succeeded/Completed pods run to completion by design and
+# are skipped. Fails only when a remaining pod is not Ready or none of them is Running.
+check_mlflow_pods() {
+  local jobpods="$1" name ready status running=0 notready=""
+  while read -r name ready status _; do
+    [ -n "$name" ] || continue
+    case " $jobpods " in *" $name "*) continue ;; esac
+    case "$status" in
+      Succeeded|Completed) continue ;;
+      Running) running=$((running + 1)) ;;
+    esac
+    [ "${ready%/*}" = "${ready#*/}" ] || notready="$notready $name"
+  done
+  if [ "$running" -eq 0 ]; then
+    bad "no running mlflow pod found in redhat-ods-applications"
+  elif [ -n "$notready" ]; then
+    bad "an mlflow pod is not Ready:$notready"
+  else
+    ok "mlflow server pod Ready in redhat-ods-applications"
+  fi
+}
+
 echo "MLflow (optional, file 23)"
 # doc 4.2's .status.installedComponents.mlflowoperator does not exist on RHOAI 3.5.2; the live
 # cluster carries the DSC condition instead (verify.sh, FIPS retest 2026-11-29).
@@ -58,8 +82,10 @@ else
   if [ -z "$mp" ]; then
     bad "no mlflow server pod found in redhat-ods-applications (is the MLflow CR in file 23 applied?)"
   else
-    nr=$(printf '%s\n' "$mp" | awk '{split($2, c, "/"); if (c[1] != c[2]) n++} END {print n+0}')
-    if [ "$nr" -eq 0 ]; then ok "mlflow server pod Ready in redhat-ods-applications"; else bad "an mlflow pod is not Ready"; fi
+    # Pods owned by a Job (e.g. the database-migration pod) run to completion by design;
+    # collect their names so the readiness check below skips them.
+    jp=$(oc get pods -n redhat-ods-applications -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.ownerReferences[*].kind}{"\n"}{end}' 2>/dev/null | awk '{for (i = 2; i <= NF; i++) if ($i == "Job") printf "%s ", $1}')
+    check_mlflow_pods "$jp" <<<"$mp"
   fi
 fi
 
