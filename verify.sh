@@ -89,6 +89,31 @@ else
   fi
 fi
 
+echo "Agent Sandbox (optional, file 24)"
+if ! oc get crd sandboxes.agents.x-k8s.io >/dev/null 2>&1; then
+  echo "    not installed"
+else
+  csv=$(oc get csv -n agent-sandbox-system --no-headers 2>/dev/null | awk 'NR==1{print $1}')
+  if [ -z "$csv" ]; then
+    warn "no CSV in agent-sandbox-system yet - approve the Subscription's InstallPlan (file 24 header)"
+  else
+    ph=$(oc get csv "$csv" -n agent-sandbox-system -o jsonpath='{.status.phase}' 2>/dev/null)
+    if [ "$ph" = "Succeeded" ]; then ok "CSV $csv Succeeded"; else bad "CSV $csv phase is ${ph:-?} (want Succeeded)"; fi
+  fi
+  chk "sandbox-router deployment has a ready replica (ships unauthenticated: keep the router NetworkPolicy from 24)" \
+    "oc get deploy sandbox-router-deployment -n agent-sandbox-system -o jsonpath='{.status.readyReplicas}' | grep -q -E '^[1-9]'"
+  sb=$(oc get sandboxes.agents.x-k8s.io -A --no-headers 2>/dev/null | grep -c . || true)
+  echo "    live Sandboxes: ${sb} (each expires at its spec.shutdownTime when shutdownPolicy is Delete)"
+  stn=$(oc get sandboxtemplates.extensions.agents.x-k8s.io -A --no-headers 2>/dev/null | grep -c . || true)
+  echo "    SandboxTemplates: ${stn}"
+  if oc get netpol sandboxed-agent-egress -n "${AGENT_NAMESPACE:-agents}" >/dev/null 2>&1; then
+    ok "egress policy sandboxed-agent-egress is enforcing in ${AGENT_NAMESPACE:-agents}"
+  else
+    warn "no sandboxed-agent-egress policy in ${AGENT_NAMESPACE:-agents} - render file 24 with AGENT_SANDBOX_ENABLED=true (the router ships without one)"
+  fi
+  echo "    guardrail checks inside a real sandbox: ./sandbox-rules-test.sh"
+fi
+
 echo "OGX"
 sv=$(oc get ogxservers.ogx.io -A --no-headers 2>/dev/null | awk 'NR==1{print $1, $2}')
 if [ -z "$sv" ]; then

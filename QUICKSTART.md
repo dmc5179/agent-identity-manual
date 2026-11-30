@@ -60,7 +60,7 @@ Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is 
 `mcp-gateway` Subscription is already
 done by the control plane; skip it.
 
-### Steps 0–26: apply files 0–23 in this order (step N applies file NN), then 24–26 run the scripts
+### Steps 0–27: apply files 0–24 in this order (step N applies file NN), then 25–27 run the scripts
 
 0. **Keycloak realm** ([GUIDE 0](GUIDE.md#0-prepare-15-min)) — creates the realm's clients, groups and token mappers that every later step trusts.
    Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`.
@@ -153,11 +153,32 @@ done by the control plane; skip it.
     `vars.env` and `./render.sh manifests/23-mlflow.yaml --check && ./render.sh manifests/23-mlflow.yaml --apply`
     Check: `oc get mlflows.mlflow.opendatahub.io mlflow` finds the CR and `oc get pods -n redhat-ods-applications | grep mlflow`
     shows the server pod Ready; in the playground's Configure dialog, the Enable tracing toggle appears.
-24. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
+24. **Agent Sandbox (optional)** — the demo's stub agents can run as Red Hat build of Agent Sandbox
+    custom resources instead of plain pods: same service accounts, so the SPIFFE IDs, the MCP calls
+    and the spans are unchanged, and every sandbox expires at its `spec.shutdownTime`. Technology
+    Preview, runc only (Kata/peer pods stay a later isolation upgrade). The file also adds the
+    guardrails the demo's "sandbox rules" step checks — an egress NetworkPolicy for sandboxed pods
+    and one for the sandbox router (the router ships unauthenticated). Agent Sandbox enforces the
+    sandbox lifecycle only; the rules are these two policies plus the service accounts' RBAC.
+    Command: set `AGENT_SANDBOX_ENABLED=true` in `vars.env`, then
+    `./render.sh manifests/24-agent-sandbox.yaml --check && ./render.sh manifests/24-agent-sandbox.yaml --apply`,
+    then approve the InstallPlan (Manual approval holds the version at the tested CSV):
+    `oc get installplan -n agent-sandbox-system` to note the plan name,
+    `oc patch installplan <name> -n agent-sandbox-system --type merge -p '{"spec":{"approved":true}}'`.
+    Before any sandbox run, also build the agent image (`images/demo-agent`; its README has the
+    podman build and the in-cluster build) and set `IMAGE` in `demo.env`: the sandbox egress fence
+    blocks pip/PyPI, so the packages must already be in the image. The rules test's Secret and
+    privileged-pod checks need the API egress on: set `SANDBOX_API_EGRESS=true` and
+    `SANDBOX_API_IP1..3` (the control-plane node IPs, one /32 each — the file's comment prints the
+    `oc` command) in `vars.env` before rendering file 24.
+    Check: `oc get csv -n agent-sandbox-system` shows the `agent-sandbox-operator` CSV Succeeded and
+    `./verify.sh` prints the Agent Sandbox section; `./sandbox-rules-test.sh` runs the four
+    guardrail checks inside a real sandbox.
+25. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
     Command: `./verify.sh`
-25. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
+26. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
     Command: `./demo-run.sh --dry-run`
-26. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
+27. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
     Command: `./demo-run.sh --pause`
 
 ## Run the demo
@@ -188,6 +209,10 @@ cp demo.env.example demo.env && vi demo.env
   and tenant `redhat-ods-monitoring`. Widen the
   time range if a trace is missing from the list; raise the trace limit or sort by span count to
   bring the full OGX run to the top. `demo-run.sh` prints every trace ID to paste into TraceQL.
+- To run the agent hops as Agent Sandbox CRs instead of plain pods, set `DEMO_SANDBOX=true` in
+  `demo.env` (needs step 24 and a pre-built `IMAGE`): same service accounts and spans, each sandbox
+  expires at its shutdown deadline (15 minutes by default), and demo-run's step 5 checks the four
+  sandbox rules in a real sandbox and records each as a span.
 - To show usage and enforcement numbers on dashboards beside the traces, apply
   `manifests/17-console-dashboards.yaml` ([GUIDE 7](GUIDE.md#dashboards-for-the-demo)): the RHOAI Usage
   dashboard (Technology Preview) plus an `agent-gateways` dashboard for the MCP gateway.

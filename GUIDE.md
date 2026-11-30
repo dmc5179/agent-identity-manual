@@ -466,6 +466,15 @@ the tool list; leaving every tool available costs about 3900 prompt tokens. `ogx
 [--ogx-mcp] <trace id>` checks the trace against every expectation in TRACE-FORMAT.md's OGX
 section and prints PASS or FAIL per field.
 
+Timing note for device mode: the one-time approval is cached as a refresh token, so the live run
+refreshes silently — but Keycloak caps that token with the realm's SSO Session Idle setting (30
+minutes by default; client sessions inherit it), and an idle night invalidates it: the next device
+grant needs a fresh approval. Run `./demo-run.sh --dry-run` (the pre-flight approval) shortly
+before presenting, not the evening before. If the run of show needs a token that survives longer,
+request `offline_access` for the client, or raise the realm's SSO Session Idle / client session
+settings in Keycloak (Red Hat build of Keycloak 26.6, *Server Administration Guide*, "Session and
+token timeouts").
+
 What to say in the demo: each step shows *which agent* (its SPIFFE identity) acted for *which user*.
 Those two labels are written by the agents (here, by the probe) and are not yet verified by the platform.
 Platform-verified identity on every step is a request to Red Hat.
@@ -527,6 +536,45 @@ and checks these identities at the gateway and the MCP server, but the agent its
 the same facts from a terminal: the service account, the token's claims and real replacement time,
 the socket check, the SPIFFE ID fetched from SPIRE, and a JWT-SVID expiring in 5 minutes (only its
 claims; no token is printed).
+
+### Agents in sandboxes (optional, file 24)
+
+With `manifests/24-agent-sandbox.yaml` applied (`AGENT_SANDBOX_ENABLED=true` in `vars.env`, then the
+InstallPlan approval), `DEMO_SANDBOX=true` in `demo.env` (or `demo-trace.sh --sandbox`) runs each hop
+of the chain as a Red Hat build of Agent Sandbox custom resource instead of a plain pod. The sandbox
+uses the SAME service account, so the SPIFFE ID, the MCP call's RBAC and the spans are unchanged —
+what changes is the wrapper: the controller creates and watches the pod, and every demo Sandbox
+carries `spec.shutdownTime` with `spec.shutdownPolicy: Delete` (15 minutes by default,
+`DEMO_SANDBOX_TTL`), so a sandbox outlives its hop at most that long even if the script dies
+mid-run. Say plainly in the demo what Agent Sandbox enforces: the sandbox LIFECYCLE (create, warm,
+expire, route — Technology Preview). It is not a policy engine. The fences shown around the sandbox
+are ours: the `sandboxed-agent-egress` NetworkPolicy (public internet denied; only DNS, the MCP
+gateway, OGX and the trace collector allowed), the service accounts' existing RBAC (13's
+namespace-scoped view RoleBinding grants no Secrets), the cluster's SCC/PodSecurity, and the
+shutdown deadline. `demo-run.sh` step 5 (`./sandbox-rules-test.sh`) checks all four inside a real
+sandbox and records each result as a span with `sandbox.rule` and `sandbox.result` attributes —
+find them with `{ span.sandbox.rule =~ "egress|secret|privileged|shutdown" }`; the checks run under
+`user.id` = `sandbox-rules`, in their own trace.
+
+Notes for the demo: the sandbox hops need an image that already has the OpenTelemetry packages
+(`IMAGE` in `demo.env`) — pip cannot reach PyPI from inside the sandbox, which is the egress policy
+working as designed (seen live: the hops hung, then failed with an empty error). `demo-trace.sh
+--sandbox` and `demo-run.sh`'s pre-flight therefore stop while `IMAGE` is unset or the default:
+build `images/demo-agent` first (its README has the podman build and the in-cluster build).
+The Secret-read check shows the RBAC 403 only when `SANDBOX_API_EGRESS=true` and `SANDBOX_API_IP1..3`
+are set in `vars.env` (the kubernetes Service is NATed to the control-plane nodes' own IPs, so the
+egress rule needs one /32 ipBlock per node, TCP 6443 only — Red Hat solution 7137798); with the
+egress off, the check reports the network block instead, which is also a correct posture. In the
+rules test the privileged-pod create is DENIED by RBAC (the demo service account cannot create
+pods; the restricted SCC would also deny it) — RBAC answers before any SCC check. The sandbox
+router ships unauthenticated by
+design (`ALLOW_UNAUTHENTICATED_ROUTER=true`, Technology Preview); file 24 adds a NetworkPolicy that
+limits it to the agent namespace — do not expose a Route to the router without narrowing that
+policy first. On a FIPS cluster, the operator's CSV declares `fips-compliant: false` (read from the
+v0.9.0 bundle): like ZTWIM, it runs unsupported (see "On a FIPS cluster" in section 0). runc only:
+no `runtimeClassName` is set anywhere, so sandbox pods use the default container runtime; Kata or
+peer pods via OpenShift sandboxed containers stay a later isolation upgrade (kata-remote is not
+FIPS-tested and has no documented SPIFFE CSI path).
 
 ## 8. MCP tools through the MCP gateway
 

@@ -1,0 +1,286 @@
+# Step 24 (OPTIONAL, AGENT_SANDBOX_ENABLED): Red Hat build of Agent Sandbox — the demo's stub
+# agents run as Sandbox custom resources (agents.x-k8s.io/v1beta1) instead of plain pods.
+# Technology Preview on every platform: "not supported with Red Hat production service level
+# agreements (SLAs) and might not be functionally complete" (OSC 1.13 release notes, section 3.2).
+# Prerequisites: OpenShift 4.22.2+ (section 2.2 of the guide below), RHCOS workers, cluster-admin
+# (section 3.1), and the operator mirrored for air-gapped clusters (it is a redhat-operators catalog
+# package; see the mirroring backlog, M2). FIPS: the CSV declares fips-compliant: false (read from
+# the v0.9.0 bundle, 2026-11-30) — same posture as ZTWIM on FIPS: it runs, unsupported (GUIDE,
+# "On a FIPS cluster").
+#
+# What Agent Sandbox does and does not enforce (say this plainly in the demo): it manages sandbox
+# LIFECYCLE only — create, prewarm, hibernate, expire, route. The rules the demo's "sandbox rules"
+# step (demo-run.sh step 5) shows are OUR guardrails around the sandbox: the egress NetworkPolicy
+# at the bottom of this file, the service account's RBAC (13's namespace-scoped view RoleBinding,
+# unchanged), the cluster's SCC/PodSecurity, and the shutdown deadline (spec.shutdownTime +
+# spec.shutdownPolicy, sections 4.1 below). Agent Sandbox itself is not a policy engine.
+#
+# runc only: no runtimeClassName is set anywhere in this file, so sandbox pods use the default
+# container runtime — the docs' choice for trusted workloads ("For trusted workloads that do not
+# require hardware isolation, use the default container runtime", OSC 1.13 Agent Sandbox guide,
+# sections 2.1 and 4.2). Kata / peer pods via OpenShift sandboxed containers stay a later isolation
+# upgrade: kata-remote is not FIPS-tested (OSC 1.13 release notes, section 1.1) and has no
+# documented SPIFFE CSI path (KATA-6460, open).
+# OpenShell — the RHOAI agent runtime built on Agent Sandbox — is a later follow-on for this manual
+# (RHOAI 3.5 release notes, section 4.1; FIPS excluded until RHOAI 3.7, RHAISTRAT-2717).
+#
+# Docs: "Deploying Red Hat build of Agent Sandbox", OpenShift sandboxed containers 1.13,
+#   https://access.redhat.com/documentation/en-us/openshift_sandboxed_containers/1.13/html-single/deploying_red_hat_build_of_agent_sandbox/index
+#   (sections cited per object below: 3.1 install, 4.1 Sandbox CR fields, 4.2 Sandbox example,
+#   4.3/4.4 router, 4.5 extension CRDs). Fields marked (bundle) are verified against the
+#   agent-sandbox-operator.v0.9.0 bundle in the local redhat-operator-index:v4.22 FBC (2026-11-30),
+#   not against the guide.
+# Tested live on the FIPS cluster (2026-11-30; README "What was checked"): ZTWIM does attest a
+#   controller-created sandbox pod through the CSI socket (the demo hops carried the same SPIFFE
+#   IDs as the plain pods). Still open: whether the OTel webhook injects into one (the demo's
+#   sandbox hops pass the collector endpoint themselves, so they do not exercise it).
+#
+# Apply, then approve the InstallPlan (Manual approval holds the version at the tested CSV):
+#   ./render.sh manifests/24-agent-sandbox.yaml --check   then   ./render.sh manifests/24-agent-sandbox.yaml --apply
+#   oc get installplan -n agent-sandbox-system            # note the plan name for agent-sandbox-operator
+#   oc patch installplan <name> -n agent-sandbox-system --type merge -p '{"spec":{"approved":true}}'
+#   oc get csv -n agent-sandbox-system                    # wait: Succeeded
+# Check: ./verify.sh (Agent Sandbox section), and
+#   oc get sandboxtemplate agent-stub -n ${AGENT_NAMESPACE}
+---
+# @if AGENT_SANDBOX_ENABLED
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agent-sandbox-system
+  # The operator deploys the controller, the router and the extension CRDs here (guide section
+  # 3.1; namespace per section 2.2).
+---
+# AllNamespaces OperatorGroup: an empty targetNamespaces list selects the whole cluster. The 0.9.0
+# CSV supports AllNamespaces only (bundle installModes; guide section 3.1: "Installation mode:
+# All namespaces on the cluster, Installed Namespace: agent-sandbox-system").
+apiVersion: operators.coreos.com/v1
+kind: OperatorGroup
+metadata:
+  name: agent-sandbox-operator-og
+  namespace: agent-sandbox-system
+spec:
+  targetNamespaces: []
+---
+# Package, channel and startingCSV measured from the local redhat-operator-index:v4.22 FBC
+# (2026-11-30): package agent-sandbox-operator, defaultChannel preview-0.9 (its only channel),
+# single bundle agent-sandbox-operator.v0.9.0. The guide's install procedure is console-only
+# (section 3.1); the Subscription fields follow from it. Disconnected clusters: the package
+# mirrors with plain oc-mirror catalog mirroring (mirroring backlog M2).
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: agent-sandbox-operator
+  namespace: agent-sandbox-system
+spec:
+  channel: preview-0.9
+  installPlanApproval: Manual      # approve the InstallPlan by hand (header above), like 19 and 22
+  name: agent-sandbox-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
+  startingCSV: agent-sandbox-operator.v0.9.0
+---
+# The stub agent as a reusable template (extensions.agents.x-k8s.io/v1beta1; guide section 4.5:
+# "a CR that stores a reusable pod specification ... Other CRs reference the template by name").
+# The podTemplate copies 13's agent pod essentials; demo-trace.sh --sandbox builds equivalent
+# Sandbox CRs inline so hops also work in namespaces other than ${AGENT_NAMESPACE}.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: agent-stub
+  namespace: ${AGENT_NAMESPACE}
+spec:
+  # service: true would create the sandbox's headless Service for traffic through the sandbox
+  # router (Sandbox CR field, guide section 4.1; the router itself is section 4.3). The demo hops
+  # exec inside the sandbox and read logs, so no Service is needed; set it when you want
+  # X-Sandbox-* router traffic (section 4.4).
+  podTemplate:
+    metadata:
+      labels:
+        app: agent-stub
+        agent-identity: "true"     # selected by the ClusterSPIFFEID in 03
+        sandboxed-agent: "true"    # selected by the egress NetworkPolicy at the bottom of this file
+      annotations:
+        instrumentation.opentelemetry.io/inject-python: ${TRACING_NAMESPACE}/agents   # from 08
+    spec:
+      # 13's service account: same SPIFFE ID
+      # (spiffe://${TRUST_DOMAIN}/ns/${AGENT_NAMESPACE}/sa/agent-a) and same MaaS/gateway RBAC as
+      # the plain-pod agent.
+      serviceAccountName: agent-a
+      # Upstream agent-sandbox defaults automountServiceAccountToken to FALSE for pods provisioned
+      # through a SandboxTemplate (kubernetes-sigs/agent-sandbox, api/v1beta1/sandbox_types.go,
+      # SandboxBlueprint.PodTemplate comment). The MCP gateway authenticates the agent by its
+      # service account token (TokenReview, README) and the rules test reads a Secret with it, so
+      # the demo needs the token mounted. Confirmed live (2026-11-30): the token is mounted on
+      # template-provisioned pods, and the rules test's API checks authenticated with it.
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: agent
+          image: registry.access.redhat.com/ubi9/python-312   # replace with your agent image
+          command: ["sleep", "infinity"]
+          env:
+            - name: SPIFFE_ENDPOINT_SOCKET
+              value: unix:///spiffe-workload-api/spire-agent.sock
+            - name: OTEL_SERVICE_NAME
+              value: agent-a                  # change per agent
+            - name: OTEL_PROPAGATORS
+              value: tracecontext,baggage
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          # Resource shapes follow the guide's template example (section 4.5.1 sets requests and
+          # limits); sizes are demo-sized, not sized for real agents.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: spiffe-workload-api
+              mountPath: /spiffe-workload-api
+              readOnly: true
+      volumes:
+        - name: spiffe-workload-api
+          # from 02 (SpiffeCSIDriver.pluginName). The Workload API is a node-local socket served
+          # through this CSI volume — network policy neither grants nor needs it.
+          csi:
+            driver: csi.spiffe.io
+            readOnly: true
+---
+# Guardrail 1: only ${AGENT_NAMESPACE} may reach the sandbox router. The router is deployed with
+# ALLOW_UNAUTHENTICATED_ROUTER=true and "does not require authentication and accepts proxied
+# requests without validating an Authorization: Bearer header" — "not suitable for production or
+# multitenant clusters without additional network-level access controls" (OSC 1.13 release notes,
+# section 3.2, Known limitations). The Red Hat 0.9.0 bundle ships NO NetworkPolicy for the router
+# (bundle manifests checked 2026-11-30), so this file adds one. The demo creates no Route to the
+# router (the guide's Route step is section 4.4; do not apply one without narrowing this policy).
+# Router facts: deployment sandbox-router-deployment, Service sandbox-router-svc, proxy port 8080
+# (guide sections 4.4 and 4.3); pod label measured from the 0.9.0 bundle (bundle). Confirm live:
+#   oc get deploy sandbox-router-deployment -n agent-sandbox-system -o jsonpath='{.spec.selector.matchLabels}'
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-router-restricted
+  namespace: agent-sandbox-system
+spec:
+  podSelector:
+    # (bundle) sandbox-router-deployment's selector; confirm with the oc command above.
+    matchLabels:
+      app: sandbox-router
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}          # the sandbox controller in this namespace
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ${AGENT_NAMESPACE}
+      ports:
+        - protocol: TCP
+          port: 8080               # sandbox-router-svc proxy port (guide section 4.4)
+---
+# Guardrail 2: what a sandboxed agent may reach. An egress NetworkPolicy selecting our own
+# sandboxed-agent label makes egress default-deny for exactly those pods; only the destinations
+# listed below are allowed, everything else is denied. The plain agents from 13 do not carry the
+# label and are untouched. RBAC is unchanged: 13's namespace-scoped view RoleBinding still applies
+# to the sandbox's service account, and nothing here grants Secrets — a sandboxed agent that reads
+# a Secret over the API is refused with 403 (that is demo-run.sh step 5's test b).
+# The SPIRE agent socket is a CSI volume, not a network path — no egress rule for it.
+# DNS: the dns-default pods' container port is 5353 (the Service's port 53 maps to it), and
+# egress policy applies after ClusterIP translation — hence 5353 (Red Hat solution 6983713).
+# MaaS: the gateway pods (maas-default-gateway) run in openshift-ingress next to the MCP gateway;
+# port 8080 covers the gateway Services. Calling the PUBLIC routes (maas.<apps-domain>) instead
+# resolves to the ingress load balancer and stays DENIED by design. TODO: confirm the MaaS
+# gateway's in-cluster Service name/port on your cluster and add a port if yours differs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandboxed-agent-egress
+  namespace: ${AGENT_NAMESPACE}
+spec:
+  podSelector:
+    # Our label: set in the SandboxTemplate above and by demo-trace.sh --sandbox. The operator also
+    # stamps agents.x-k8s.io/sandbox-name-hash on sandbox pods (upstream controller); a warm pool's
+    # pods carry agents.x-k8s.io/warm-pool-sandbox (guide section 4.5.1) — extend this selector if
+    # you add warm pools.
+    matchLabels:
+      sandboxed-agent: "true"
+  policyTypes:
+    - Egress
+  egress:
+    # DNS (openshift-dns), ports 53 and the container port 5353, UDP and TCP
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 53
+        - protocol: TCP
+          port: 5353
+    # The MCP gateway (mcp-gateway-openshift-default.openshift-ingress:8080, the URL the demo
+    # hops call) and the MaaS gateway pods, both in openshift-ingress
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+      ports:
+        - protocol: TCP
+          port: 8080
+    # OGX (the OGXServer Service, port 8321) in ${OGX_NAMESPACE}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ${OGX_NAMESPACE}
+      ports:
+        - protocol: TCP
+          port: 8321
+    # OpenShift AI's OTel collector (data-science-collector, OTLP/HTTP 4318)
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: redhat-ods-monitoring
+      ports:
+        - protocol: TCP
+          port: 4318
+    # @if SANDBOX_API_EGRESS
+    # The Kubernetes API. Off by default; turn SANDBOX_API_EGRESS on so the rules test's Secret
+    # read (b) reaches the API and is refused with the RBAC 403. Red Hat solution 7137798: traffic
+    # to kubernetes.default.svc is NATed to the control-plane node IPs (host network, not
+    # selectable by pod/namespace selectors), so the rule lists one /32 ipBlock per control-plane
+    # node, on the API port only (TCP 6443). The solution's CoreDNS allow is the DNS block above.
+    # Print the control-plane IPs (paste them into SANDBOX_API_IP1..3 in vars.env):
+    #   oc get endpointslices -n default -l kubernetes.io/service-name=kubernetes -o jsonpath='{range .items[*].endpoints[*]}{.addresses[0]}{" "}{end}'
+    # render.sh substitutes plain variables, not lists, so the one-per-node list is three plain
+    # variables instead of a SANDBOX_API_IPS list: nothing new in render.sh, the standard
+    # ./render.sh --check/--apply flow works unchanged, and its missing-variable check still
+    # catches a vars.env without them. A repeated /32 is harmless; on a cluster with fewer than
+    # three control-plane nodes the example default 127.0.0.1 renders a no-op destination.
+    - to:
+        - ipBlock:
+            cidr: ${SANDBOX_API_IP1}/32
+        - ipBlock:
+            cidr: ${SANDBOX_API_IP2}/32
+        - ipBlock:
+            cidr: ${SANDBOX_API_IP3}/32
+      ports:
+        - protocol: TCP
+          port: 6443
+# @endif
+# The @endif below closes the AGENT_SANDBOX_ENABLED gate around every object in this file;
+# render.sh reads bare "# @endif" markers only (no trailing comment on the marker line).
+# @endif
+
+# End of file 24. The demo objects the sandbox steps use are created at run time
+# (demo-trace.sh --sandbox, demo-run.sh step 5) — nothing here starts a sandbox by itself.

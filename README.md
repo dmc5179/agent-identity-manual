@@ -14,8 +14,11 @@ Cluster Observability Operator and OpenShift Service Mesh 3. No AutoShift, one o
 for any agents you name, optionally with a real MCP tool call), `show-identity.sh` (one agent pod's identity,
 printed from inside the pod: the projected service account token's claims with the remaining lifetime, the
 SPIFFE workload API socket, the SPIFFE ID, and the pod's service account), `ogx-token.sh` (the Keycloak user
-token with the `ogx-api` audience OGX requires, for the demo's OGX hop), `demo-run.sh` (the
-whole demo in one command: pre-flight, the agent chain, the contrast run, the OGX hop, and a summary
+token with the `ogx-api` audience OGX requires, for the demo's OGX hop), `sandbox-rules-test.sh`
+(the four guardrail checks around Agent Sandbox, run inside a real sandbox and recorded as spans),
+`demo-run.sh` (the
+whole demo in one command: pre-flight, the agent chain, the contrast run, the OGX hop, the sandbox
+rules check when `DEMO_SANDBOX=true`, and a summary
 with the trace IDs), and `forwarding-check.sh` (what the platform team sends and the logging team should expect: where
 traces are stored, the exporters to other teams, the collector's traces pipeline, and recent export
 errors, ending with the field table from [TRACE-FIELDS.md](TRACE-FIELDS.md); see
@@ -73,6 +76,7 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 21 | `manifests/21-rhokp.yaml` (optional) | an RHOKP access key; apply **before 15** when `MCP_RHOKP=true` | no |
 | 22 | `manifests/22-lightspeed.yaml` (optional) | 21 Ready (RAG client gives up otherwise); the MaaS key Secret and ingress CA ConfigMap from the header; InstallPlan approval | no |
 | 23 | `manifests/23-mlflow.yaml` (optional, `MLFLOW_ENABLED`) | 7; the `mlflowoperator` DSC patch and the `genAiTracing` patch from the header (both typed by hand) | no |
+| 24 | `manifests/24-agent-sandbox.yaml` (optional, `AGENT_SANDBOX_ENABLED`) | InstallPlan approval (Manual, pinned to `agent-sandbox-operator.v0.9.0`); the agents (13) for the SandboxTemplate's service account | no |
 
 ZTWIM first, then SPIRE, as SPIRE reads the trust domain and cluster name from the ZTWIM resource.
 If you plan to use SPIRE as the Service Mesh CA (14), set `CREATE_ONLY_MODE=true` on the ZTWIM
@@ -116,6 +120,8 @@ files: each file gives the `oc create secret` command.
 | 17 | Patch targets and fields from the RHOAI 3.5 docs and `oc explain` on 3.5.2; the four queries are metrics that carried data on the lab's user-workload monitoring (2026-11-27). Not applied: copy the datasource from `dashboard-3-maas-usage-admin` first (the file says how) |
 | 18 | The ConfigMap entry format, the MCP tab flow, gateway acceptance of `ogx-token.sh` tokens, and the per-user RBAC result were checked on our lab (RHOAI 3.5.2, 2026-11-27), from the RHOAI 3.5 playground docs. The OGXServer TLS patch is not verified: the dashboard creates and may rewrite that object (check: in the file) |
 | 23 | Applied live on our FIPS test cluster (2026-11-29, RHOAI 3.5.2): the CRD rejected the docs' minimal body until `serveArtifacts: true` was added ("serveArtifacts must be enabled when artifactsDestination uses file-based storage (file:// prefix)"; it also wants `defaultArtifactRoot` when `serveArtifacts` is not true), contradicting the "Working with MLflow" ch. 2 note — the live CRD wins; with it the server pod ran 2/2. Still docs-only: the playground tracing chapters, the supported-configs article, and the routing (agent and OGX traces stay on `data-science-collector` → Tempo; the documented agent path into MLflow is the SDK (GA), not OTLP) |
+| 24 | Docs-verified against the OpenShift sandboxed containers 1.13 *Deploying Red Hat build of Agent Sandbox* guide (install §3.1, Sandbox fields §4.1–4.2, router §4.3–4.4, extensions §4.5) and against the `agent-sandbox-operator.v0.9.0` CSV/CRD read from the bundle in the local `redhat-operator-index:v4.22` catalog (package `agent-sandbox-operator`, channel `preview-0.9`, the controller and router deployments, the router pod label). **Verified live on our OpenShift 4.22 FIPS test cluster (2026-11-30)**: the operator installed as `agent-sandbox-operator.v0.9.0` (InstallPlan approved by hand) and file 24 applied. Still open: whether ZTWIM attests a controller-created sandbox pod through the CSI socket, and whether the OTel webhook injects into one |
+| sandboxed demo (`DEMO_SANDBOX=true`, `demo-trace.sh --sandbox`) | **Verified live on the FIPS cluster (2026-11-30):** the agent chain ran as Sandbox CRs — the same SPIFFE IDs and the real MCP tool call as the plain pods, the contrast call refused, the OGX hop HTTP 200 — and `./sandbox-rules-test.sh` passed 4/4: external HTTPS blocked by the egress policy, Secret read 403, privileged pod create 403 (RBAC; the restricted SCC would also deny it), shutdown deadline deletion observed. Needs a pre-built `IMAGE` (the sandbox egress fence blocks pip/PyPI — on the default image the hops hung, then failed with an empty error) and, for the Secret/privileged checks, the API egress (`SANDBOX_API_EGRESS=true` with `SANDBOX_API_IP1..3`) |
 
 ## Sources
 
@@ -126,4 +132,6 @@ files: each file gives the `oc create secret` command.
 - RHOAI 3.5 *Working with MLflow*; *Experimenting with models in the gen AI playground* (tracing);
   *Configure user access, storage, and telemetry* (dashboard options; see 18, 23)
 - Red Hat build of OpenTelemetry, Tempo, Cluster Observability Operator, OSSM 3 docs (see 07–09, 13, 16)
+- OpenShift sandboxed containers 1.13, *Deploying Red Hat build of Agent Sandbox* (file 24, the
+  demo's sandbox mode, and `sandbox-rules-test.sh`)
 - Red Hat Jira, swept 2026-11-24 for known issues (cited in each file)

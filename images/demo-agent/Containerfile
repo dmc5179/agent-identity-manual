@@ -4,7 +4,7 @@
 # IMAGE=<mirror>/demo-agent:<tag> in demo.env. See README.md next to this file.
 FROM registry.access.redhat.com/ubi9/python-312
 
-COPY requirements.txt /tmp/requirements.txt
+COPY --chown=1001:0 requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --requirement /tmp/requirements.txt \
     && rm -f /tmp/requirements.txt
 

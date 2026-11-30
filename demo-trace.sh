@@ -64,9 +64,21 @@
 # endpoint); it is passed to the pod and never printed. Without DEMO_OGX_TOKEN the request goes
 # unauthenticated, which an OGX with auth on refuses with 401 — the span then shows the refusal.
 #
+# Sandbox mode (--sandbox, or DEMO_SANDBOX=true in demo.env): instead of plain probe pods, each hop
+# runs as a Red Hat build of Agent Sandbox custom resource (agents.x-k8s.io/v1beta1, step 24) in the
+# agent's namespace, with the SAME service account — the SPIFFE IDs, the MCP call and the spans are
+# unchanged. Each Sandbox is created with spec.shutdownPolicy Delete and spec.shutdownTime
+# DEMO_SANDBOX_TTL minutes (default 15) after its creation, and is deleted as soon as its hop's
+# output is in, so nothing outlives the demo even if the script dies mid-way. Needs
+# manifests/24-agent-sandbox.yaml (AGENT_SANDBOX_ENABLED) and its egress policy: a sandbox hop
+# reaches the same destinations as the plain pods (MCP gateway, OGX, collector) and nothing else.
+# The fence blocks pip/PyPI, so sandbox mode needs IMAGE pointing at an image that already has the
+# packages (images/demo-agent): the script stops while IMAGE is unset or the default.
+# The entry request (--entry-url) and --mcp-list keep plain pods.
+#
 # demo.env (optional, see demo.env.example): DEMO_USER, DEMO_AGENTS, DEMO_MCP_*, DEMO_OGX_*,
-# DEMO_ENTRY_*, IMAGE, OTLP_ENDPOINT, PIP_INDEX_URL, PIP_TRUSTED_HOST. Command-line values
-# win over demo.env.
+# DEMO_ENTRY_*, DEMO_SANDBOX*, IMAGE, OTLP_ENDPOINT, PIP_INDEX_URL, PIP_TRUSTED_HOST. Command-line
+# values win over demo.env.
 # --dry-run prints the hops and the pods it would create, and changes nothing.
 #
 # Prints the trace ID, a console link, and (if trace-query.sh works) the chain.
@@ -77,7 +89,7 @@
 set -euo pipefail
 cd "$(dirname "$0")" || exit 1; if [ -f vars.env ]; then set -a; . ./vars.env; set +a; fi
 if [ -f demo.env ]; then set -a; . ./demo.env; set +a; fi
-usage() { sed -n '2,70p' "$0"; }
+usage() { sed -n '2,88p' "$0"; }
 
 USER_ID="${DEMO_USER:-demo-user}"; ENTRY_URL=""; DRY=0; AGENTS=()
 ENTRY_METHOD="${DEMO_ENTRY_METHOD:-GET}"; ENTRY_BODY="${DEMO_ENTRY_BODY:-}"; ENTRY_NAMESPACE="${DEMO_ENTRY_NAMESPACE:-}"
@@ -86,6 +98,7 @@ MCP_CONTRAST="${DEMO_MCP_CONTRAST:-}"; CONTRAST_STEP=0; CONTRAST_FLAG=0
 MCP_ARGS_GUARDED="${DEMO_MCP_ARGS_GUARDED:-}"; GUARDED_FLAG=0
 OGX_URL="${DEMO_OGX_URL:-}"; OGX_MODEL="${DEMO_OGX_MODEL:-vllm-inference/publishers/llm/models/qwen3-8b}"; OGX_FLAG=0
 OGX_PROMPT="${DEMO_OGX_PROMPT:-}"; OGX_MCP="${DEMO_OGX_MCP:-0}"; OGX_MCP_FLAG=0; OGX_TOKEN="${DEMO_OGX_TOKEN:-}"
+SANDBOX="${DEMO_SANDBOX:-0}"; SANDBOX_TTL="${DEMO_SANDBOX_TTL:-15}"; SANDBOX_FLAG=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --user) USER_ID="$2"; shift 2 ;;
@@ -102,6 +115,7 @@ while [ $# -gt 0 ]; do
     --ogx-model) OGX_MODEL="$2"; shift 2 ;;
     --ogx-prompt) OGX_PROMPT="$2"; shift 2 ;;
     --ogx-mcp) OGX_MCP=1; OGX_MCP_FLAG=1; shift ;;
+    --sandbox) SANDBOX=1; SANDBOX_FLAG=1; shift ;;
     --dry-run) DRY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
@@ -114,10 +128,35 @@ if [ -n "$ENTRY_URL" ]; then
   [ "$OGX_FLAG" -eq 1 ] && { echo "--ogx-url does not apply with --entry-url" >&2; exit 2; }
   [ "$CONTRAST_FLAG" -eq 1 ] && { echo "--mcp-contrast does not apply with --entry-url" >&2; exit 2; }
   [ "$GUARDED_FLAG" -eq 1 ] && { echo "--mcp-args-guarded does not apply with --entry-url" >&2; exit 2; }
+  [ "$SANDBOX_FLAG" -eq 1 ] && { echo "--sandbox does not apply with --entry-url (there are no probe hops)" >&2; exit 2; }
   [ -n "$OGX_URL" ] && echo "entry mode: ignoring DEMO_OGX_URL (that hop runs from the probe pods)" >&2
   [ -n "$MCP_CONTRAST" ] && echo "entry mode: ignoring DEMO_MCP_CONTRAST (that hop runs from the probe pods)" >&2
   [ -n "$MCP_ARGS_GUARDED" ] && echo "entry mode: ignoring DEMO_MCP_ARGS_GUARDED (that hop runs from the probe pods)" >&2
-  OGX_URL=""; MCP_CONTRAST=""; MCP_ARGS_GUARDED=""
+  [ "$SANDBOX" -eq 1 ] && echo "entry mode: ignoring DEMO_SANDBOX (there are no probe hops)" >&2
+  OGX_URL=""; MCP_CONTRAST=""; MCP_ARGS_GUARDED=""; SANDBOX=0
+fi
+# DEMO_SANDBOX from demo.env accepts true/1 like the other demo.env booleans; anything else is a typo.
+case "$SANDBOX" in
+  1|true|TRUE|True|yes|YES) SANDBOX=1 ;;
+  0|false|FALSE|False|no|NO|"") SANDBOX=0 ;;
+  *) echo "DEMO_SANDBOX='$SANDBOX' is not a boolean (use true or 1)" >&2; exit 2 ;;
+esac
+if [ "$SANDBOX" -eq 1 ] && ! [[ "$SANDBOX_TTL" =~ ^[1-9][0-9]*$ ]]; then
+  echo "DEMO_SANDBOX_TTL='$SANDBOX_TTL' is not a positive number of minutes" >&2
+  exit 2
+fi
+if [ -n "$MCP_LIST" ] && [ "$SANDBOX" -eq 1 ]; then
+  echo "--mcp-list: the tool listing stays a plain pod (it exits without tracing)" >&2
+  SANDBOX=0
+fi
+IMAGE="${IMAGE:-registry.access.redhat.com/ubi9/python-312}"
+# Sandbox hops cannot pip install: the egress fence blocks PyPI (by design; seen live, the hop hung
+# and then failed with an empty error), so sandbox mode needs an image that already has the
+# packages. Stop before creating anything while IMAGE is unset or still the plain default.
+if [ "$SANDBOX" -eq 1 ] && [ "$IMAGE" = "registry.access.redhat.com/ubi9/python-312" ]; then
+  echo "DEMO_SANDBOX/--sandbox needs an image that already has the demo's Python packages: inside a sandbox the egress policy blocks pip/PyPI, so the default ubi9/python-312 image cannot install them at run time (the hop hangs, then fails with an empty error)." >&2
+  echo "Build the agent image and set IMAGE=<registry>/demo-agent:<tag> in demo.env: podman build images/demo-agent, or the in-cluster build — images/demo-agent/README.md has both." >&2
+  exit 2
 fi
 [ -n "$ENTRY_METHOD" ] || { echo "--entry-method must not be empty" >&2; exit 2; }
 ENTRY_METHOD="${ENTRY_METHOD^^}"
@@ -146,7 +185,6 @@ fi
 # endpoint the Instrumentation in manifests/08-opentelemetry.yaml points at); OTLP_ENDPOINT
 # overrides it.
 OTLP="${OTLP_ENDPOINT:-http://data-science-collector-collector.redhat-ods-monitoring.svc.cluster.local:4318}"
-IMAGE="${IMAGE:-registry.access.redhat.com/ubi9/python-312}"
 PIP="${PIP_PACKAGES:-opentelemetry-sdk opentelemetry-exporter-otlp-proto-http spiffe}"
 # Air-gapped clusters, two knobs (both optional, read from demo.env): the probe pod imports the
 # packages first and skips pip when the image already has them; PIP_INDEX_URL (and
@@ -492,6 +530,12 @@ for x in plans:
 if [ $DRY -eq 1 ]; then
   echo "Dry run: user.id=$USER_ID  collector=$OTLP  image=$IMAGE"
   [ -n "$PIP_INDEX_URL" ] && echo "  pip: --index-url $PIP_INDEX_URL${PIP_TRUSTED_HOST:+ --trusted-host $PIP_TRUSTED_HOST} (pip is skipped when the image already has the packages)"
+  if [ "$SANDBOX" -eq 1 ]; then
+    echo "  sandbox: the hops run as Sandbox CRs (Agent Sandbox, step 24); each lives at most ${SANDBOX_TTL} min (spec.shutdownTime, spec.shutdownPolicy Delete)"
+    if ! oc get crd sandboxes.agents.x-k8s.io >/dev/null 2>&1; then
+      echo "  WARNING: the Agent Sandbox CRD sandboxes.agents.x-k8s.io was not found — apply manifests/24-agent-sandbox.yaml (AGENT_SANDBOX_ENABLED=true) first"
+    fi
+  fi
   [ -z "$ENTRY_URL" ] && [ -n "$MCP_TOOL" ] && echo "  MCP: the last agent calls $MCP_TOOL $MCP_ARGS via $MCP_URL (Host $MCP_HOST)"
   [ -z "$ENTRY_URL" ] && [ -n "$MCP_ARGS_GUARDED" ] && echo "  MCP guarded: the last agent calls $MCP_TOOL $MCP_ARGS_GUARDED again — HTTP 403 (blocked by guardrails) is the expected result"
   [ -n "$OGX_URL" ] && [ -n "$OGX_PROMPT" ] && echo "  OGX prompt: $OGX_PROMPT"
@@ -512,7 +556,8 @@ if [ $DRY -eq 1 ]; then
     step=$((step + 1)); spec="${a%%=*}"; disp="${a#*=}"; [ "$disp" = "$a" ] && disp="${spec#*/}"
     ns="${spec%%/*}"; sa="${spec#*/}"
     if oc get sa "$sa" -n "$ns" >/dev/null 2>&1; then ok="exists"; else ok="NOT FOUND"; fi
-    echo "  hop $step: $disp -> pod demo-hop-${RUN_ID}-${step} in $ns as serviceaccount $sa ($ok)"
+    if [ "$SANDBOX" -eq 1 ]; then kind_word="Sandbox CR"; else kind_word="pod"; fi
+    echo "  hop $step: $disp -> $kind_word demo-hop-${RUN_ID}-${step} in $ns as serviceaccount $sa ($ok)"
     echo "          expected spiffe.id: spiffe://<trust-domain>/ns/$ns/sa/$sa"
     [ "$step" = "$CONTRAST_STEP" ] && echo "          contrast: the same tool call, no RBAC — a refusal is expected"
   done
@@ -571,6 +616,10 @@ print(json.dumps({"apiVersion": "v1", "kind": "Pod",
 else
   names=(); for a in "${AGENTS[@]}"; do spec="${a%%=*}"; d="${a#*=}"; [ "$d" = "$a" ] && d="${spec#*/}"; names+=("$d"); done
   mapfile -t PLANS < <(plan_hops "${names[@]}")
+  if [ "$SANDBOX" -eq 1 ] && ! oc get crd sandboxes.agents.x-k8s.io >/dev/null 2>&1; then
+    echo "the Agent Sandbox CRD sandboxes.agents.x-k8s.io is missing — apply manifests/24-agent-sandbox.yaml (AGENT_SANDBOX_ENABLED=true) first" >&2
+    exit 1
+  fi
   step=0
   for a in "${AGENTS[@]}"; do
     step=$((step + 1)); spec="${a%%=*}"; disp="${a#*=}"; [ "$disp" = "$a" ] && disp="${spec#*/}"
@@ -585,6 +634,10 @@ else
     fi
     echo "==> Hop $step: $disp (namespace $ns, service account $sa)"
     [ "$step" = "$CONTRAST_STEP" ] && echo "    contrast account: no RBAC — the refusal is the point"
+    if [ "$SANDBOX" -eq 1 ]; then
+      echo "    as a Sandbox CR (Agent Sandbox), expiry in ${SANDBOX_TTL} min"
+      SANDBOX_SHUTDOWN_TIME="$(date -u -d "+${SANDBOX_TTL} minutes" '+%Y-%m-%dT%H:%M:%SZ')"
+    fi
     pod="demo-hop-${RUN_ID}-${step}"
     # shellcheck disable=SC2016  # the single quotes are intentional: the python code reads these from os.environ
     AGENT_NAME="$disp" STEP="$step" NS="$ns" SA="$sa" POD="$pod" IMAGE="$IMAGE" PIP="$PIP" OTLP="$OTLP" \
@@ -593,7 +646,8 @@ else
     DEMO_T0="$DEMO_T0" DEMO_PLAN="${PLANS[$((step - 1))]}" \
     MCP_TOOL="$MCP_TOOL" MCP_ARGS="$MCP_ARGS" MCP_URL="$MCP_URL" MCP_HOST="$MCP_HOST" MCP_LIST="$MCP_LIST" \
     MCP_ARGS_GUARDED="$MCP_ARGS_GUARDED" \
-    OGX_URL="$OGX_URL" OGX_MODEL="$OGX_MODEL" OGX_MCP="$OGX_MCP" OGX_TOKEN="$OGX_TOKEN" OGX_PROMPT="$OGX_PROMPT" python3 -I -c '
+    OGX_URL="$OGX_URL" OGX_MODEL="$OGX_MODEL" OGX_MCP="$OGX_MCP" OGX_TOKEN="$OGX_TOKEN" OGX_PROMPT="$OGX_PROMPT" \
+    SANDBOX="$SANDBOX" SANDBOX_SHUTDOWN_TIME="${SANDBOX_SHUTDOWN_TIME:-}" python3 -I -c '
 import json, os, shlex
 e = os.environ
 env = [{"name": k, "value": e[k]} for k in ("AGENT_NAME", "USER_ID", "STEP", "OTLP", "TRACEPARENT", "BAGGAGE", "HOP_PY", "DEMO_T0", "DEMO_PLAN",
@@ -610,21 +664,53 @@ if e.get("PIP_TRUSTED_HOST"):
 pod_cmd = ("python3 -c \"import opentelemetry.sdk, opentelemetry.exporter.otlp.proto.http, spiffe\" >/dev/null 2>&1"
            " || pip install -q --disable-pip-version-check --target /tmp/py" + pip_flags + " " + e["PIP"]
            + " >/dev/null 2>&1; PYTHONPATH=/tmp/py python3 -c \"$HOP_PY\"")
-print(json.dumps({"apiVersion": "v1", "kind": "Pod",
-  "metadata": {"name": e["POD"], "namespace": e["NS"], "labels": {"agent-identity": "true", "app": "demo-trace"}},
-  "spec": {"serviceAccountName": e["SA"], "restartPolicy": "Never",
-    "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
-    "containers": [{"name": "hop", "image": e["IMAGE"], "env": env,
-      "command": ["bash", "-c", pod_cmd],
-      "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
-      "volumeMounts": [{"name": "spiffe", "mountPath": "/spiffe-workload-api", "readOnly": True}]}],
-    "volumes": [{"name": "spiffe", "csi": {"driver": "csi.spiffe.io", "readOnly": True}}]}}))' | oc apply -f - >/dev/null
+pod_spec = {"serviceAccountName": e["SA"], "restartPolicy": "Never",
+  "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
+  "containers": [{"name": "hop", "image": e["IMAGE"], "env": env,
+    "command": ["bash", "-c", pod_cmd],
+    "securityContext": {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}},
+    "volumeMounts": [{"name": "spiffe", "mountPath": "/spiffe-workload-api", "readOnly": True}]}],
+  "volumes": [{"name": "spiffe", "csi": {"driver": "csi.spiffe.io", "readOnly": True}}]}
+if e.get("SANDBOX") == "1":
+    # Sandbox mode: the SAME pod spec wrapped in a Sandbox CR (agents.x-k8s.io/v1beta1, step 24).
+    # The pod labels carry the ClusterSPIFFEID selector from 03 and the egress policy selector
+    # (sandboxed-agent); the controller stamps its own sandbox-name-hash on top. The pod shares
+    # the Sandbox name. The CR is deleted when the hop output is in — and even if this script
+    # dies first, the controller expires it at spec.shutdownTime (shutdownPolicy Delete).
+    print(json.dumps({"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
+      "metadata": {"name": e["POD"], "namespace": e["NS"],
+                   "labels": {"app": "demo-trace", "sandboxed-agent": "true"}},
+      "spec": {"podTemplate": {"metadata": {"labels": {"app": "demo-trace", "agent-identity": "true",
+                                                       "sandboxed-agent": "true"}},
+                               "spec": pod_spec},
+               "shutdownPolicy": "Delete", "shutdownTime": e["SANDBOX_SHUTDOWN_TIME"]}}))
+else:
+    print(json.dumps({"apiVersion": "v1", "kind": "Pod",
+      "metadata": {"name": e["POD"], "namespace": e["NS"], "labels": {"agent-identity": "true", "app": "demo-trace"}},
+      "spec": pod_spec}))' | oc apply -f - >/dev/null
     for _ in $(seq 1 60); do
       ph=$(oc get pod "$pod" -n "$ns" -o jsonpath='{.status.phase}' 2>/dev/null)
-      case "$ph" in Succeeded|Failed) break ;; esac; sleep 3
+      case "$ph" in Succeeded|Failed) break ;; esac
+      # Sandbox pods may be restarted by the controller, so their phase can stay Running after the
+      # hop finished; the python exports its spans (tp.shutdown()) before printing, so the report
+      # lines in the log mean the hop is complete.
+      if [ "$SANDBOX" -eq 1 ] && oc logs "$pod" -n "$ns" 2>/dev/null | grep -q '^DEMO_TRACE_ID='; then break; fi
+      sleep 3
     done
-    out=$(oc logs "$pod" -n "$ns" 2>&1 || true)
-    oc delete pod "$pod" -n "$ns" --wait=false >/dev/null 2>&1 || true
+    if [ "$SANDBOX" -eq 1 ]; then
+      # The sandbox's pod normally shares the Sandbox's name; if it is not there yet, resolve the
+      # pod through the Sandbox's status selector.
+      if ! oc get pod "$pod" -n "$ns" -o name >/dev/null 2>&1; then
+        sel="$(oc get sandbox "$pod" -n "$ns" -o jsonpath='{.status.selector}' 2>/dev/null || true)"
+        found="$(oc get pods -n "$ns" -l "${sel:-app.kubernetes.io/definitely-not-present}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+        [ -n "$found" ] && pod="$found"
+      fi
+      out=$(oc logs "$pod" -n "$ns" 2>&1 || true)
+      oc delete sandbox "$pod" -n "$ns" --wait=false >/dev/null 2>&1 || true
+    else
+      out=$(oc logs "$pod" -n "$ns" 2>&1 || true)
+      oc delete pod "$pod" -n "$ns" --wait=false >/dev/null 2>&1 || true
+    fi
     if [ -n "$MCP_LIST" ]; then
       grep -q '^DEMO_TOOL=' <<<"$out" || { echo "    tools/list failed:"; tail -5 <<<"$out" | sed 's/^/    /'; exit 1; }
       sed -n 's/^DEMO_TOOL=/    /p' <<<"$out"

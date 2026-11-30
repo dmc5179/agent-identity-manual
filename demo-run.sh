@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # demo-run.sh - run the whole agent identity demo in order, for rehearsing or presenting.
 #
-#   ./demo-run.sh                # steps 0-4 below, in order
+#   ./demo-run.sh                # the live steps 0-3, then 5, in order; the summary (4) prints last
 #   ./demo-run.sh --dry-run      # pre-flight and the plan of every step, no pods; the pre-flight
 #                                # also gets the OGX token in the configured mode (in device mode
-#                                # the one-time approval happens there) — run --dry-run before
-#                                # presenting, so the live run stays silent
+#                                # the one-time approval happens there) — run --dry-run shortly
+#                                # before presenting, not the night before: the device approval's
+#                                # refresh token is capped by Keycloak's SSO Session Idle (30
+#                                # minutes by default), so an idle night needs a fresh approval
 #   ./demo-run.sh --skip-ogx     # leave out the OGX hop (step 3)
-#   ./demo-run.sh --step N       # one step only: 0 pre-flight, 1 chain, 2 contrast, 3 OGX, 4 summary
+#   ./demo-run.sh --step N       # one step only: 0 pre-flight, 1 chain, 2 contrast, 3 OGX,
+#                                # 4 summary, 5 sandbox rules
 #   ./demo-run.sh --pause        # wait for Enter between steps, for live presenting
 #
 # Steps:
@@ -27,7 +30,12 @@
 #      password grant); the token stays in an environment variable and is never printed or
 #      written. Then ./demo-trace.sh --ogx-url ... [--ogx-mcp], then ./ogx-trace-check.sh
 #      [--ogx-mcp] <trace id>. Runs when DEMO_OGX_URL is set.
-#   4  the summary: step, trace ID, result, and how to open each trace in the console.
+#   4  the summary: step, trace ID, result, and how to open each trace in the console. Printed
+#      last, also when step 5 ran.
+#   5  the sandbox rules: ./sandbox-rules-test.sh runs four guardrail checks inside a real Agent
+#      Sandbox CR (external HTTPS blocked, Secret read refused, privileged pod denied, shutdown
+#      deadline enforced) and records each as a span. Runs when DEMO_SANDBOX=true (needs
+#      manifests/24-agent-sandbox.yaml), or alone with --step 5.
 #
 # Settings come from demo.env (copy demo.env.example): DEMO_USER, DEMO_AGENTS, DEMO_MCP_TOOL,
 # DEMO_MCP_ARGS, DEMO_MCP_CONTRAST, DEMO_OGX_URL (unset or empty skips the OGX part) and
@@ -41,7 +49,7 @@
 #
 # To rehearse without a cluster, point the helpers at stubs, for example:
 #   DEMO_RUN_DEMO_TRACE=/tmp/stubs/demo-trace.sh DEMO_RUN_VERIFY=/tmp/stubs/verify.sh \
-#   DEMO_RUN_OGX_TOKEN=/tmp/stubs/ogx-token.sh \
+#   DEMO_RUN_OGX_TOKEN=/tmp/stubs/ogx-token.sh DEMO_RUN_SANDBOX_RULES=/tmp/stubs/sandbox-rules-test.sh \
 #   DEMO_RUN_OGX_TRACE_CHECK=/tmp/stubs/ogx-trace-check.sh ./demo-run.sh --dry-run
 set -uo pipefail   # no -e: a failed step must not stop the summary from printing
 cd "$(dirname "$0")" || exit 1
@@ -51,8 +59,9 @@ RUN_VERIFY="${DEMO_RUN_VERIFY:-./verify.sh}"
 RUN_DEMO_TRACE="${DEMO_RUN_DEMO_TRACE:-./demo-trace.sh}"
 RUN_OGX_TOKEN="${DEMO_RUN_OGX_TOKEN:-./ogx-token.sh}"
 RUN_OGX_CHECK="${DEMO_RUN_OGX_TRACE_CHECK:-./ogx-trace-check.sh}"
+RUN_SANDBOX_RULES="${DEMO_RUN_SANDBOX_RULES:-./sandbox-rules-test.sh}"
 
-usage() { sed -n '2,45p' "$0"; }   # the header above
+usage() { sed -n '2,53p' "$0"; }   # the header above
 
 DRY=0; SKIP_OGX=0; ONLY_STEP=""; PAUSE=0
 while [ $# -gt 0 ]; do
@@ -60,14 +69,14 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1; shift ;;
     --skip-ogx) SKIP_OGX=1; shift ;;
     --step)
-      [ $# -ge 2 ] || { echo "Error: --step needs a number (0-4)" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "Error: --step needs a number (0-5)" >&2; exit 2; }
       ONLY_STEP="$2"; shift 2 ;;
     --pause) PAUSE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option $1" >&2; usage >&2; exit 2 ;;
   esac
 done
-case "$ONLY_STEP" in ""|0|1|2|3|4) ;; *) echo "Error: --step expects 0, 1, 2, 3 or 4" >&2; exit 2 ;; esac
+case "$ONLY_STEP" in ""|0|1|2|3|4|5) ;; *) echo "Error: --step expects 0, 1, 2, 3, 4 or 5" >&2; exit 2 ;; esac
 
 if [ -f vars.env ]; then set -a; . ./vars.env; set +a; fi
 if [ -f demo.env ]; then set -a; . ./demo.env; set +a; fi
@@ -107,6 +116,8 @@ PLAN_OGX=0
 if [ -n "$DEMO_OGX_URL" ] && [ "$SKIP_OGX" -eq 0 ]; then PLAN_OGX=1; fi
 PLAN_ENTRY=0
 if [ -n "$DEMO_ENTRY_URL" ]; then PLAN_ENTRY=1; fi
+PLAN_SANDBOX=0
+case "${DEMO_SANDBOX:-}" in 1|true|TRUE|True|yes|YES) PLAN_SANDBOX=1 ;; esac
 
 if [ "$ONLY_STEP" = "2" ] && [ "$PLAN_CONTRAST" -eq 0 ]; then
   echo "Error: step 2 needs DEMO_MCP_TOOL and DEMO_MCP_CONTRAST in demo.env." >&2
@@ -118,8 +129,8 @@ if [ "$ONLY_STEP" = "3" ] && [ -z "$DEMO_OGX_URL" ]; then
 fi
 
 declare -a TMP_FILES=()
-declare -a TRACE=("" "" "" "")    # captured trace ID per step, index 0 unused
-declare -a RESULT=("" "" "" "")   # per-step result, index 0-3
+declare -a TRACE=("" "" "" "" "" "")   # captured trace ID per step, index 0 unused
+declare -a RESULT=("" "" "" "" "" "")  # per-step result, index 0-5
 FAILED=0
 TRACE_ID=""
 trap 'rm -f ${TMP_FILES[@]+"${TMP_FILES[@]}"}' EXIT
@@ -132,10 +143,12 @@ elif [ "$PLAN_CONTRAST" -eq 0 ]; then
 fi
 if [ -z "$DEMO_OGX_URL" ]; then RESULT[3]="skipped (DEMO_OGX_URL is not set)"
 elif [ "$SKIP_OGX" -eq 1 ]; then RESULT[3]="skipped (--skip-ogx)"; fi
+if [ "$PLAN_SANDBOX" -eq 0 ]; then RESULT[5]="skipped (DEMO_SANDBOX is not true)"; fi
 if [ -n "$ONLY_STEP" ]; then
-  for s in 0 1 2 3; do
+  for s in 0 1 2 3 5; do
     [ "$s" = "$ONLY_STEP" ] || RESULT[s]="not run (--step $ONLY_STEP)"
   done
+  [ "$ONLY_STEP" = "5" ] && RESULT[5]=""
 fi
 
 banner() {
@@ -182,6 +195,17 @@ mark_ok() {      # mark_ok STEP: record ok, or "planned" under --dry-run
 # The plain-chain pins: an empty --ogx-url and --mcp-contrast keep those hops out of the runs
 # that are not about them, whatever demo.env sets.
 step0() {
+  # DEMO_SANDBOX cannot pip install inside the fence (the egress policy blocks PyPI; seen live,
+  # the hops hung and then failed with an empty error): stop in the pre-flight while the run
+  # would use the default image, so it fails here and not on stage.
+  if [ "$PLAN_SANDBOX" -eq 1 ]; then
+    case "${IMAGE:-}" in
+      ""|registry.access.redhat.com/ubi9/python-312)
+        echo "DEMO_SANDBOX=true needs an image that already has the demo's Python packages: inside a sandbox the egress policy blocks pip/PyPI, so the default ubi9/python-312 image cannot install them at run time (the hop hangs, then fails with an empty error)." >&2
+        echo "Build the agent image and set IMAGE=<registry>/demo-agent:<tag> in demo.env: podman build images/demo-agent, or the in-cluster build — images/demo-agent/README.md has both." >&2
+        return 1 ;;
+    esac
+  fi
   banner 0 "Pre-flight" \
     "verify.sh checks every component: a warning is fine, a failure stops the run" \
     "the dry run lists the hops demo-trace.sh would make, without creating pods"
@@ -204,7 +228,9 @@ step0() {
     TMP_FILES+=("$tf")
     echo ""
     echo "OGX token pre-flight (mode from OGX_TOKEN_MODE, default auto; in device mode the"
-    echo "one-time approval happens here, so run --dry-run before presenting):"
+    echo "one-time approval happens here, so run --dry-run shortly before presenting — the"
+    echo "approval's refresh token is capped by Keycloak's SSO Session Idle, 30 min by default,"
+    echo "and an idle night needs a fresh approval):"
     if out="$("$RUN_OGX_TOKEN" --check "$DEMO_USER" 2>"$tf")"; then
       m="$(printf '%s' "$out" | sed -n 's/.*mode=\([^ ]*\).*/\1/p')"
       n="$(printf '%s' "$out" | sed -n 's/.*expires_min=\([0-9]*\).*/\1/p')"
@@ -243,6 +269,9 @@ step1() {
     "each hop is a short-lived pod running as that agent's own service account"
     "every span carries user.id in baggage and the agent's SPIFFE ID"
   )
+  if [ "$PLAN_SANDBOX" -eq 1 ]; then
+    notices+=("DEMO_SANDBOX=true: each hop runs as an Agent Sandbox CR instead of a plain pod (same accounts, same spans), expiring at shutdownTime")
+  fi
   if [ -n "$DEMO_MCP_TOOL" ]; then
     notices+=("the last agent makes one real MCP tools/call with its own token: its RBAC decides what the tool returns")
   fi
@@ -334,6 +363,23 @@ step3() {
   return 0
 }
 
+step5() {
+  banner 5 "Sandbox rules" \
+    "four checks inside a real Agent Sandbox CR: external HTTPS blocked, Secret read refused, privileged pod denied, shutdown deadline enforced" \
+    "each result becomes a span with sandbox.rule / sandbox.result (user.id sandbox-rules); Agent Sandbox enforces the lifecycle only — these fences are ours" \
+    "the test exits non-zero when a guardrail does not hold"
+  local -a cmd=(--namespace "${AGENT_NAMESPACE:-agents}")
+  [ -n "${IMAGE:-}" ] && cmd+=(--image "$IMAGE")
+  [ "$DRY" -eq 1 ] && cmd+=(--dry-run)
+  if ! run_trace_cmd "$RUN_SANDBOX_RULES" "${cmd[@]}"; then
+    echo "The sandbox rules test failed: a guardrail above did not hold (see the UNEXPECTED lines)." >&2
+    return 1
+  fi
+  note_trace 5
+  mark_ok 5
+  return 0
+}
+
 print_summary() {
   banner 4 "Summary" "every trace the run produced, and how to open each one in the console"
   printf '%-4s %-14s %-34s %s\n' "Step" "What" "Trace ID" "Result"
@@ -342,6 +388,7 @@ print_summary() {
   printf '%-4s %-14s %-34s %s\n' "1" "$what1" "${TRACE[1]:--}" "${RESULT[1]:-not run}"
   printf '%-4s %-14s %-34s %s\n' "2" "contrast" "${TRACE[2]:--}" "${RESULT[2]:-not run}"
   printf '%-4s %-14s %-34s %s\n' "3" "OGX hop" "${TRACE[3]:--}" "${RESULT[3]:-not run}"
+  printf '%-4s %-14s %-34s %s\n' "5" "sandbox rules" "${TRACE[5]:--}" "${RESULT[5]:-not run}"
   echo ""
   echo "Console: Observe > Traces; OpenShift AI's Tempo, tenant redhat-ods-monitoring (namespace $TRACING_NAMESPACE holds the Instrumentation)."
   echo "Search a trace ID, or TraceQL: { span.user.id = \"$DEMO_USER\" } for every span of this user."
@@ -357,7 +404,7 @@ print_summary() {
 
 run_step() {
   case "$1" in
-    0) step0 ;; 1) step1 ;; 2) step2 ;; 3) step3 ;;
+    0) step0 ;; 1) step1 ;; 2) step2 ;; 3) step3 ;; 5) step5 ;;
   esac
 }
 
@@ -368,6 +415,7 @@ else
   STEPS=(0 1)
   [ "$PLAN_CONTRAST" -eq 1 ] && STEPS+=(2)
   [ "$PLAN_OGX" -eq 1 ] && STEPS+=(3)
+  [ "$PLAN_SANDBOX" -eq 1 ] && STEPS+=(5)
 fi
 
 first=1
@@ -383,7 +431,7 @@ for s in ${STEPS[@]+"${STEPS[@]}"}; do
 done
 if [ "$first" -eq 0 ]; then pause_between; fi
 
-for s in 0 1 2 3; do
+for s in 0 1 2 3 5; do
   if [ -z "${RESULT[s]}" ]; then RESULT[s]="not run"; fi
 done
 print_summary
