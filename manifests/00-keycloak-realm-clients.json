@@ -6,6 +6,7 @@
     "Shape is what worked on a test realm (OpenShift 4.22, RHOAI 3.5.2, 2026-11).",
     "groups mapper: full.path=false so a group claim is 'maas-users', not '/maas-users'.",
     "groups: maas-users gates MaaS model access (06); tracing-viewers lets members read traces in the console (07's ClusterRoleBinding, seen through 09).",
+    "console: no PKCE requirement - the OpenShift 4.22 console sends no code_challenge, so requiring PKCE fails every console sign-in with Missing parameter: code_challenge_method (seen live, 2026-11-30). PKCE stays on the CLI client, whose clients send it.",
     "argocd: no PKCE requirement - Argo CD's server-side flow sends no code_challenge_method, so setting one fails every sign-in. Its groups claim comes from the groups client scope, which Argo CD requests by name; a realm without that scope rejects the sign-in.",
     "Audience mappers: the API server (04) accepts tokens whose aud contains a listed client; OGX (10) checks KEYCLOAK_OGX_AUDIENCE.",
     "ogx-api: an optional client scope of the CLI client (verified on a test realm 2026-11). OGX accepts only tokens whose aud includes KEYCLOAK_OGX_AUDIENCE, and the scope's audience mapper adds that audience when, and only when, the caller asks for scope 'openid ogx-api' - so plain sign-in tokens are unchanged. The CLI client carries no per-client ogx audience mapper; the scope is its only source.",
@@ -20,7 +21,6 @@
       "publicClient": false,
       "standardFlowEnabled": true,
       "redirectUris": ["https://${CONSOLE_HOST}/auth/callback"],
-      "attributes": {"pkce.code.challenge.method": "S256"},
       "protocolMappers": [
         {"name": "groups", "protocol": "openid-connect", "protocolMapper": "oidc-group-membership-mapper",
          "config": {"claim.name": "groups", "full.path": "false", "id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true"}},
