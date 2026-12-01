@@ -45,6 +45,11 @@
 #   ingress:
 #     enabled: false
 #   openshift: true
+#   image:
+#     # a digest, not the 0.3 tag: a digest pull is what the IDMS mirror serves (an IDMS redirects
+#     # pulls by digest only; a floating tag would need an ITMS entry). The chart renders a version
+#     # starting with "sha256:" as an @sha256:... image reference.
+#     version: sha256:c40701208a6e1a2012f54027c1839b88e798df32761aaba950bc3e3abc0c49fd    # 0.3 tag, 0.3.0-0.3.0
 #   rbac:
 #     extraClusterRoleBindings:
 #     - name: use-view-role
@@ -52,10 +57,40 @@
 #         external: true
 #         name: view
 #   EOF
+#   # The digest is the 0.3 tag of the image the chart deploys (registry.redhat.io/
+#   # openshift-mcp-tech-preview/openshift-mcp-server-rhel9), read 2026-11-30. Pin the same digest
+#   # in the imageset's additionalImages. To move to a newer build, read it on your connected
+#   # mirror host (registry.redhat.io needs credentials):
+#   #   skopeo inspect docker://registry.redhat.io/openshift-mcp-tech-preview/openshift-mcp-server-rhel9:0.3 | jq -r .Digest
 #   helm repo add openshift-helm-charts https://charts.openshift.io/    # once
 #   helm upgrade -i -n openshift-mcp-server --create-namespace openshift-mcp-server \
 #     openshift-helm-charts/redhat-openshift-mcp-server --version 0.3.0 \
 #     --values openshift-mcp-server-values.yaml
+#   In an air gap, vendor the .tgz first (helm pull on the connected mirror host; sha256sum it
+#   against the digest recorded for 0.3.0 in https://charts.openshift.io/index.yaml):
+#   helm pull openshift-helm-charts/redhat-openshift-mcp-server --version 0.3.0
+#   helm upgrade -i -n openshift-mcp-server --create-namespace openshift-mcp-server \
+#     ./redhat-openshift-mcp-server-0.3.0.tgz --values openshift-mcp-server-values.yaml
+#   Or push the chart to the mirror registry as an OCI artifact:
+#   helm registry login <mirror-registry>    # helm must trust the mirror's CA
+#   helm push redhat-openshift-mcp-server-0.3.0.tgz oci://<mirror-registry>/<project>
+#   helm upgrade -i -n openshift-mcp-server --create-namespace openshift-mcp-server \
+#     oci://<mirror-registry>/<project>/redhat-openshift-mcp-server --version 0.3.0 \
+#     --values openshift-mcp-server-values.yaml
+#   Or let oc-mirror v2 fetch the chart (mirror: section of the ImageSetConfiguration; the chart's
+#   image goes in additionalImages either way, so imagePaths is not needed; mirror.helm.local,
+#   name + path to the vendored tgz, is the shipped-file form):
+#   helm:
+#     repositories:
+#     - name: openshift-helm-charts
+#       url: https://charts.openshift.io/
+#       charts:
+#       - name: redhat-openshift-mcp-server
+#         version: 0.3.0
+#   oc-mirror only supports charts that render without user input, and it delivers charts into the mirror registry at a path the docs do not state:
+#   verify where it lands on the first run. Docs: OCP 4.22 Disconnected environments, "ImageSet
+#   configuration parameters for oc-mirror plugin v2" (mirror.helm.*) and "Use case: Including
+#   arbitrary images and helm charts"; helm.sh: helm pull, Using Helm, OCI registries.
 #   check: every tool runs with the caller's own token, so OpenShift RBAC decides what each caller
 #   may do (GUIDE 8); the view ClusterRoleBinding is the release ServiceAccount's own role.
 # @endif
