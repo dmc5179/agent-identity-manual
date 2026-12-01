@@ -643,6 +643,20 @@ send one tool call before presenting (later calls add well under a second). Veri
 3.5.2 with Connectivity Link 1.5 (2026-11-28). To remove the checks, delete the annotation on the
 MCPGatewayExtension first (the file header gives the order).
 
+When you test the SSN rail by hand, use a realistic number such as `536-22-8726`. The detector
+deliberately ignores well-known sample numbers, so `078-05-1120` passes the rail (seen on RHOAI
+3.5.2, 2026-12-01). An email address in the arguments is the simplest test.
+
+The gen AI playground has its own guardrails (Technology Preview): a Guardrails tab that blocks
+prompts and answers with a guardrail model you pick there. It is separate from this file. Enable it
+with `oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications --type=merge -p
+'{"spec":{"dashboardConfig":{"guardrails":true}}}'` (TrustyAI must be `Managed`). The dashboard
+creates the playground's `NemoGuardrails` only when it creates a playground, so a playground
+that existed before you set the flag shows "No guardrail configuration found": delete the
+playground and create it again, then add the model and `mcp-gateway` to it again (GUIDE 8,
+playground). Verified on RHOAI 3.5.2 (2026-12-01): with input guardrails on, a prompt with an SSN
+was blocked and an ordinary prompt was answered.
+
 ### Playground: one question, two users
 
 Apply `manifests/18-playground-mcp.yaml` and the commands in its header: the gateway as a ConfigMap key (its
