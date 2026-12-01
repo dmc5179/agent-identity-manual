@@ -650,20 +650,28 @@ edit on the playground's project for the second user. Then, in the RHOAI dashboa
    the model and for the `mcp-gateway` MCP server, and wait for "Adding to playground" to finish. Ticking
    the server in the MCP tab alone does not attach its tools to questions: the model then answers from
    memory ("run oc get pods ..."). Re-adding also repairs a playground left on an old model or key.
-2. Mint one token per user and copy it, for example `./ogx-token.sh alice | xclip -selection clipboard`
-   (or `wl-copy` on Wayland); the gateway accepts these tokens. Tokens last minutes, and the playground keeps one only for the browser session.
+2. Mint one API token per user and copy it, for example `./ogx-token.sh --for api alice | xclip -selection clipboard`
+   (or `wl-copy` on Wayland); the gateway accepts these tokens. Use `--for api`: the gateway authenticates callers
+   with Kubernetes TokenReview, and the API server only accepts tokens whose `aud` includes one of the OIDC clients
+   (04: the console client, `oc-cli`, the gateway client). The default OGX token (plain `./ogx-token.sh alice`,
+   `aud` `ogx-api`) gets HTTP 401 from the gateway. Tokens last minutes, and the playground keeps one only for the
+   browser session.
 3. In the Configure panel's MCP tab, tick `mcp-gateway`, open the auth icon, paste alice's token,
    and select **Authorize**. The wrench icon lists the server's tools.
 4. Ask: Use the openshift_pods_list_in_namespace tool to list the pods in the namespace `<ns>` (a
    namespace alice can read and bob has no role in; naming the tool helps a small model). Alice gets
    the pod list.
-5. Select **Authorize** again with bob's token and ask the same question: the answer reports that bob
-   lacks permission to list pods there. The MCP server runs each tool with the caller's own token;
-   OpenShift RBAC decided. Verified on RHOAI 3.5.2 (2026-11-27).
+5. Mint bob's token the same way (`./ogx-token.sh --for api bob`), select **Authorize** again with it, and ask the
+   same question: the answer reports that bob lacks permission to list pods there. The MCP server runs each tool
+   with the caller's own token; OpenShift RBAC decided. In device mode, do bob's approval in a private browser
+   window: Keycloak's existing session (alice's) would otherwise approve it as the first user. Verified on RHOAI
+   3.5.2 (2026-11-27).
 
-Two likely failures: "authorization failed" with a valid token means the entry points at the public
-route (the dashboard rejects its certificate; use the in-cluster address), and a server missing from
-the MCP tab means the ConfigMap key is missing or the playground needs reopening.
+Three likely failures: HTTP 401 or "authorization failed" right after you paste a token minted without `--for api`
+— that is the OGX token (`aud` `ogx-api`), which the gateway's TokenReview does not accept; mint it again with
+`--for api`. "authorization failed" with a valid `--for api` token means the entry points at the public route (the
+dashboard rejects its certificate; use the in-cluster address), and a server missing from the MCP tab means the
+ConfigMap key is missing or the playground needs reopening.
 
 ## Troubleshooting
 
@@ -686,6 +694,8 @@ the MCP tab means the ConfigMap key is missing or the playground needs reopening
 | A registered MCP server's tools are missing from `tools/list` for some clients | The gateway partitions tools by MCP protocol version; set `spec.supportedProtocolVersions` on the server's MCPServerRegistration (8) |
 | Users lose access they had through a Group after the switch | Group membership now comes only from the token's `groups` claim: create the Keycloak group with the same name and add the users (3) |
 | An app shows a login page that never completes after the switch | It uses an OpenShift OAuth client or oauth-proxy; give it its own Keycloak client (3) |
+| Dashboard sign-in says access denied after a Keycloak realm (re)import; Keycloak logs `CODE_TO_TOKEN_ERROR invalid_client_credentials` for the gateway client | The dashboard's auth proxy Secret `kube-auth-proxy-creds` (namespace `openshift-ingress`, key `OAUTH2_PROXY_CLIENT_SECRET`) still holds the old client secret: the operator did not resync it from the Secret named in `GatewayConfig spec.oidc.clientSecretRef` (`keycloak-gateway-client`, 5). Copy the current value in without printing it, then restart the proxy: `v=$(oc get secret keycloak-gateway-client -n openshift-ingress -o jsonpath='{.data.clientSecret}'); oc patch secret kube-auth-proxy-creds -n openshift-ingress --type=merge -p "{\"data\":{\"OAUTH2_PROXY_CLIENT_SECRET\":\"$v\"}}"; unset v; oc rollout restart deploy/kube-auth-proxy -n openshift-ingress` |
+| Every panel of the dashboard's Observe & monitor dashboards shows "r is not a function" | The browser cached the dashboard's plugin code from before the dashboard restarted: hard refresh (Ctrl+Shift+R) |
 | OGX pod crash-loops with `storage.backends.*_postgres` errors | The default distribution needs PostgreSQL env (10) |
 | OGX log shows `no pg_hba.conf entry for host ..., no encryption` | RDS sets `rds.force_ssl` and OGX connected in plain text: no env maps to its ssl_mode, so set `PGSSLMODE=require` (10) |
 | `password authentication failed for user ogx` | Can mean the role does not exist (PostgreSQL sends the same message): the §4 bootstrap SQL never ran (or failed silently); run it again and re-create the ogx-postgres Secret from the prompt (4) |

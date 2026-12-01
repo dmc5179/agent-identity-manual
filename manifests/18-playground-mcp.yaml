@@ -16,13 +16,18 @@
 #     (render.sh fills ${APPS_DOMAIN}) and edit the <placeholders>.
 # Prerequisites:
 #   - The MCP gateway from GUIDE 8: the MCP server for Red Hat OpenShift registered on it, and an
-#     AuthPolicy that authenticates callers with Kubernetes TokenReview (Keycloak user tokens work).
+#     AuthPolicy that authenticates callers with Kubernetes TokenReview. The API server only accepts
+#     tokens whose aud includes one of the OIDC clients (04: the console client, oc-cli, the gateway
+#     client), so mint each user's token with ./ogx-token.sh --for api <user> (aud oc-cli). The plain
+#     OGX token (./ogx-token.sh <user>, aud ogx-api) gets HTTP 401 from the gateway.
 #   - A model that supports tool calling, deployed in the playground's project: vLLM needs
 #     --enable-auto-tool-choice --tool-call-parser (qwen3-8b with the hermes parser works).
 #   - A playground already created in that project (Configure panel with an MCP tab).
 # Preview status: the MCP server for Red Hat OpenShift is Technology Preview (OpenShift 4.22
 #   "AI applications", Helm chart redhat-openshift-mcp-server); the playground's per-answer View
-#   trace button is Developer Preview. Either can change; check the RHOAI release notes before a demo.
+#   trace button is Developer Preview (not found on RHOAI 3.5.2, 2026-11-30; read the playground's
+#   traces in the MLflow UI instead, see 23's header). Either can change; check the RHOAI release
+#   notes before a demo.
 # Docs: RHOAI 3.5, Experimenting with models in the gen AI playground, 2.1 and 14
 #   https://docs.redhat.com/en/documentation/red_hat_openshift_ai_self-managed/3.5/html-single/experimenting_with_models_in_the_gen_ai_playground/index
 #

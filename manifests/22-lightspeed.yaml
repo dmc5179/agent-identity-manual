@@ -31,8 +31,12 @@
 #   oc get installplan -n openshift-lightspeed         # note the plan name for lightspeed-operator
 #   oc patch installplan <name> -n openshift-lightspeed --type merge -p '{"spec":{"approved":true}}'
 #   oc get csv -n openshift-lightspeed                 # wait: Succeeded
-# Check: the Lightspeed panel in the console answers, and a question about OpenShift cites the RHOKP
-# documentation (the answer's sources) when MCP_RHOKP=true.
+# Check: the Lightspeed panel in the console answers. In Lightspeed 2.0.x the RHOKP docs are a tool,
+# search_openshift_documentation, that the model must choose to call; with a small model (qwen3-8b) a plain
+# question was answered from memory with no citation. Name the tool in the test question: "Use the
+# search_openshift_documentation tool: how do I add a worker node to an OpenShift 4.22 cluster on AWS?" — the
+# answer then cites docs.redhat.com (when MCP_RHOKP=true). The app-server log line "Proceeding without RAG
+# content" refers to the BYOK vector index and is expected with RHOKP; it does not mean RHOKP is broken.
 # Known issues:
 #   - OLS-4896: when the desktop is in dark mode and the console theme is light, the Lightspeed
 #     button is a blank white box. Use light mode, or the console Dark theme (User Preferences).

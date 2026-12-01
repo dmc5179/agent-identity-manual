@@ -142,17 +142,27 @@ done by the control plane; skip it.
     Check: `oc get pods -n rhokp` shows `rhokp-server` Running and Ready (its readiness probe passes only when the portal core has documents), and `rhokp-mcp` pods Running.
 22. **Lightspeed (optional)** — the console AI assistant, answered by your MaaS model and, through the MCP gateway, by the RHOKP documentation. Apply after 21 (its RAG client gives up if RHOKP was not up at startup; the header says how to recover).
     Command: the MaaS-key curl and the ingress CA ConfigMap from the file header first, then `./render.sh manifests/22-lightspeed.yaml --check && ./render.sh manifests/22-lightspeed.yaml --apply`, then approve the InstallPlan (Manual approval).
-    Check: the Lightspeed panel in the console answers, and a question about OpenShift cites the RHOKP documentation.
+    Check: the Lightspeed panel in the console answers. In Lightspeed 2.0.x the RHOKP docs are a tool,
+    `search_openshift_documentation`, that the model must choose to call; with a small model (qwen3-8b) a plain
+    question was answered from memory with no citation. Name the tool in the test question: "Use the
+    `search_openshift_documentation` tool: how do I add a worker node to an OpenShift 4.22 cluster on AWS?" — the
+    answer then cites docs.redhat.com. The app-server log line "Proceeding without RAG content" refers to the BYOK
+    vector index and is expected with RHOKP; it does not mean RHOKP is broken.
 23. **MLflow (optional)** — the gen AI playground's tracing (Technology Preview) stores the
-    playground's spans in MLflow, next to this demo's Tempo traces; the playground's per-answer
-    View trace button opens the span tree there. The agents' and OGX's own traces stay in Tempo
+    playground's spans in MLflow, next to this demo's Tempo traces. Read them in the MLflow UI (below):
+    the per-answer View trace button is Developer Preview and did not appear on RHOAI 3.5.2.
+    The agents' and OGX's own traces stay in Tempo
     only: the RHOAI 3.5 docs document no path from `data-science-collector` into MLflow for them
     (the supported agent path into MLflow is the MLflow SDK, described in 23's header).
     Command: the `oc patch datasciencecluster` (mlflowoperator) and `oc patch odhdashboardconfig`
     (genAiTracing) commands from the file header first, then set `MLFLOW_ENABLED=true` in
     `vars.env` and `./render.sh manifests/23-mlflow.yaml --check && ./render.sh manifests/23-mlflow.yaml --apply`
     Check: `oc get mlflows.mlflow.opendatahub.io mlflow` finds the CR and `oc get pods -n redhat-ods-applications | grep mlflow`
-    shows the server pod Ready; in the playground's Configure dialog, the Enable tracing toggle appears.
+    shows the server pod Ready; in the playground's Configure dialog, the Enable tracing toggle appears. To see the
+    traces, open the MLflow UI (the dashboard host's /mlflow path, or the MLflow entry in the dashboard menu), pick
+    the playground's project as the workspace, open its experiment, Traces tab. The chat question traces carry the
+    model and MCP tool spans; some traces (for example the tool listing when you select Authorize)
+    have an empty Request column.
 24. **Agent Sandbox (optional)** — the demo's stub agents can run as Red Hat build of Agent Sandbox
     custom resources instead of plain pods: same service accounts, so the SPIFFE IDs, the MCP calls
     and the spans are unchanged, and every sandbox expires at its `spec.shutdownTime`. Technology
@@ -221,8 +231,11 @@ cp demo.env.example demo.env && vi demo.env
   question asked as two users, pods for one and forbidden for the other.
 - To show the playground's own traces beside the Tempo traces, apply `manifests/23-mlflow.yaml`
   (`MLFLOW_ENABLED=true` plus the two patches in its header): toggle Enable tracing in the
-  playground's Configure dialog and View trace opens that response's span tree in MLflow
-  (Technology Preview). The agents' Tempo traces are unchanged.
+  playground's Configure dialog, then read the traces in the MLflow UI — the dashboard host's
+  /mlflow path, or the MLflow entry in the dashboard menu: pick the playground's project as the
+  workspace, open its experiment, Traces tab (Technology Preview). A per-answer View trace button
+  may appear in some builds (Developer Preview) and opens the same span tree; it did not appear on
+  RHOAI 3.5.2, so use the MLflow UI path. The agents' Tempo traces are unchanged.
 
 ## If something fails
 

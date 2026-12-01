@@ -1,6 +1,9 @@
 # Step 23 (OPTIONAL, MLFLOW_ENABLED=true): MLflow beside the identity traces. The gen AI
-# playground's tracing (Technology Preview) stores the playground's spans in MLflow, and the
-# per-answer View trace button opens the span tree there. The demo's own identity traces
+# playground's tracing (Technology Preview) stores the playground's spans in MLflow. Read them in
+# the MLflow UI (the dashboard host's /mlflow path, or the MLflow entry in the dashboard menu):
+# pick the playground's project as the workspace, open its experiment, Traces tab. The per-answer
+# View trace button (Developer Preview) did not appear on RHOAI 3.5.2; if a build shows it, it
+# opens the same span tree. The demo's own identity traces
 # (user -> agent -> agent -> OGX) do NOT go to MLflow: they stay on OpenShift AI's collector
 # data-science-collector and its Tempo (07, 08). The RHOAI 3.5 documentation documents no path
 # from the collector into MLflow for other spans, no OTLP endpoint on the MLflow server, and no
@@ -83,9 +86,14 @@
 #   - oc get mlflows.mlflow.opendatahub.io mlflow -o name                       # the CR exists
 #   - oc get pods -n redhat-ods-applications | grep mlflow   # server pod Running and Ready
 #   - ./verify.sh                                        # one MLflow line
-#   - In the playground: toggle Enable tracing, send a chat, View trace opens MLflow. The root
-#     span's service is gen-ai-bff with mlflow.spanInputs / mlflow.spanOutputs attributes
-#     (playground doc ch. 11). If the button is missing, check the collector pod and the two patches.
+#   - In the playground: toggle Enable tracing, send a chat, then open the MLflow UI (the dashboard
+#     host's /mlflow path, or the MLflow entry in the dashboard menu), pick the playground's project
+#     as the workspace and open its experiment, Traces tab. The per-answer View trace button is
+#     Developer Preview and was not found on RHOAI 3.5.2; the traces do arrive. The chat question
+#     traces carry the model and MCP tool spans (the root span's service is gen-ai-bff with
+#     mlflow.spanInputs / mlflow.spanOutputs attributes, playground doc ch. 11). Some traces (for example the tool
+#     listing when you select Authorize) have an empty Request column. If no traces arrive, check
+#     the collector pod and the two patches.
 #
 # Docs (Red Hat 3.5 only; no community or upstream instructions):
 #   - Working with MLflow: ch. 2 (install, CR), 2.1-2.3 (parameters, cluster roles, RBAC model),
@@ -102,7 +110,8 @@
 #     (MLflow GA 3.14.0 in RHOAI 3.5)
 # Status: applied live on our FIPS test cluster (RHOAI 3.5.2, 2026-11-29): the CRD rejected the
 # docs' minimal body until serveArtifacts: true was added (see the CR), then the server pod ran
-# 2/2. The playground-tracing behaviour itself is from the docs, not re-tested there.
+# 2/2. Playground traces re-checked on 2026-11-30: they arrive in the MLflow UI (the project's
+# experiment, Traces tab); the per-answer View trace button did not appear on 3.5.2.
 ---
 # @if MLFLOW_ENABLED
 apiVersion: mlflow.opendatahub.io/v1
