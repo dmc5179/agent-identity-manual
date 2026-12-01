@@ -249,7 +249,10 @@ spec:
   restartPolicy: Never
   containers:
   - name: psql
-    image: registry.redhat.io/rhel9/postgresql-16
+    # Digest pin: a digest pull is what the IDMS mirror serves; a floating tag needs an ITMS entry.
+    # Tag 1-1795335911, read 2026-11-30. For a newer build, read the digest on the connected mirror host:
+    #   skopeo inspect docker://registry.redhat.io/rhel9/postgresql-16:1-1795335911 | jq -r .Digest
+    image: registry.redhat.io/rhel9/postgresql-16@sha256:96c837685c0f33d895a20a7b5a2922092bf7c1bb2b79359687c90401f4886557
     command: ["sleep", "600"]              # 10 minutes to run the psql calls, then it exits itself
     envFrom:
     - secretRef:
