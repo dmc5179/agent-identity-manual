@@ -91,6 +91,9 @@
 #   verify where it lands on the first run. Docs: OCP 4.22 Disconnected environments, "ImageSet
 #   configuration parameters for oc-mirror plugin v2" (mirror.helm.*) and "Use case: Including
 #   arbitrary images and helm charts"; helm.sh: helm pull, Using Helm, OCI registries.
+#   The chart's helm test hook (templates/tests/test-connection.yaml) runs a pod with image
+#   busybox, which resolves to Docker Hub and no values key changes it: skip helm test in an air
+#   gap, or mirror busybox and run the check below instead. Installing the chart never pulls it.
 #   check: every tool runs with the caller's own token, so OpenShift RBAC decides what each caller
 #   may do (GUIDE 8); the view ClusterRoleBinding is the release ServiceAccount's own role.
 # @endif
