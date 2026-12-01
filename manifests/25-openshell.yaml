@@ -1,0 +1,103 @@
+# Step 25 (NOTE ONLY, OPENSHELL_ENABLED — nothing to apply): OpenShell, the Red Hat OpenShift AI
+# agent runtime built on Agent Sandbox, is deliberately NOT added to this manual yet. This file
+# ships no objects: render.sh emits comments only and applying it changes nothing on the cluster.
+# Everything below is documentation- and policy-derived: NOT VERIFIED LIVE — no OpenShell component
+# was ever installed on this manual's target cluster, and the FIPS demo mirror set deliberately
+# excludes the OpenShell images.
+#
+# Why not now (research draft with citations per claim; summary here):
+#   1. Developer Preview, unsupported in any way in RHOAI 3.5 AND in 3.6 EA1 ("This experimental
+#      preview uses upstream artifacts and is not supported for production environments" — RHOAI 3.5
+#      release notes section 4.1; in 3.6 EA1 "OpenShell integration remains a Developer Preview in
+#      this release", only the Go SDK and the Red Hat-built images/CLI are Technology Preview —
+#      RHOAI 3.6 EA release notes section 1.3.1). Delivery stays Helm + images + install script
+#      through the agent-ops GitHub repository (opendatahub-io/agent-ops,
+#      guides/getting-started-openshell-openshift.md: "The OpenShift install path should be treated
+#      as experimental"); there is no OpenShell operator (RHAISTRAT-2717).
+#   2. FIPS: "FIPS target is RHOAI 3.7 EA. The RHOAI 3.6 Technology Preview excludes FIPS-mandated
+#      clusters" (RHAISTRAT-2717; implementation RHAI-56952, In Progress; the crypto substance is in
+#      RHAIRFE-3368 — rustls on ring/aws-lc cannot meet Red Hat's DfFIPS/check-payload requirements
+#      until the images use RHEL's validated OpenSSL). On this manual's FIPS-mandated target that is
+#      a WEAKER position than file 24's: Agent Sandbox runs unsupported but runs (README, "What was
+#      checked"); OpenShell on FIPS is outside the preview's stated scope, with SSH and SPIFFE JWT
+#      crypto paths still unqualified (RHAISTRAT-2717 status summary, 2026-11-25).
+#   3. The demo's identity story does not connect. OpenShell sandbox workloads get no ServiceAccount
+#      token, so the MCP gateway's TokenReview authentication cannot identify a sandboxed agent (the
+#      demo's core allowed-vs-refused contrast cannot be re-run inside one). MaaS authorization is a
+#      provider profile keyed to the single system:serviceaccounts:openshell group — not the demo's
+#      per-agent service accounts from 06. No SPIFFE/ZTWIM path is documented: the working OpenShell
+#      policy lists "agent identity through Zero Trust Workload Identity Manager" under "Not yet
+#      covered", Red Hat's 3.5 launch blog lists SPIFFE-based agent identity as future maturation,
+#      and no integration ticket exists (Jira sweep 2026-12-01). KATA-6460 (SPIFFE under Kata) is
+#      open.
+#   4. Step 24 already gives this manual sandboxing with the identity chain intact — verified live on
+#      the FIPS cluster (README "What was checked": sandbox-rules-test 4/4). OpenShell would replace
+#      that working path with one that drops all three identity hooks (label, ServiceAccount, CSI).
+#
+# What a future step WOULD install, translated from a working AutoShift policy into plain steps
+# (a prereqs barrier -> namespace -> gateway -> ready -> MaaS provider chain; none of it verified
+# live here — do not run as-is):
+#   0. Prerequisites, mostly from step 24: the agent-sandbox-operator.v0.9.0 CSV serving
+#      agents.x-k8s.io/v1beta1 (the chart's preflight checks the API but "does not install or
+#      upgrade the cluster-scoped Agent Sandbox CRDs or controller" — NVIDIA OpenShell docs, Set Up
+#      OpenShell on Kubernetes; agent-ops was validated against Agent Sandbox 0.9.0), cert-manager
+#      (the chart's pkiInitJob polls for it; BackendTLSPolicy gives end-to-end TLS on 4.22+), a
+#      default StorageClass (the gateway's database is a PVC), and a CNI that enforces ingress AND
+#      egress NetworkPolicy (NVIDIA docs' warning: "OpenShell creates the policies, but Kubernetes
+#      accepts them even when no CNI enforces them"). Kernel: OpenShift 4.19+ (RHCOS 4.16-4.18
+#      kernels lack Landlock and the sandbox startup probe fails — NVIDIA OpenShell docs,
+#      "OpenShift"); 4.22 satisfies this. The nf_tables/nft_reject(+_inet)/veth kernel modules
+#      (RHBAS-4) are a KATA-GUEST requirement only: runc sandbox pods use the node kernel and need
+#      no module work (the AutoShift osc policy records the missing-modules failure for Kata guests
+#      alone; the reference OpenShell deployment ran on runc with no module work).
+#   1. Namespaces openshell (gateway + sandboxes) and openshell-credentials (provider Secrets —
+#      separate because the credential driver's Role reads and writes every Secret in its
+#      namespace).
+#   2. The gateway from NVIDIA's Helm chart with the Red Hat-built images, e.g. chart 0.1.6 with tag
+#      v0.1.6-rhaiv.4 (the current agent-ops guide pairs chart 0.1.7 with v0.1.7-rhaiv.0 — re-check
+#      the pairing at install time; newer upstream releases moved to quay.io/ai-openshell, NVIDIA
+#      docs "Images and Helm Chart Moved to Quay"):
+#        helm pull oci://ghcr.io/nvidia/openshell/helm-chart --version 0.1.6   # on the mirror host
+#        helm install openshell ./helm-chart-0.1.6.tgz -n openshell -f <values with the
+#          quay.io/opendatahub/odh-openshell-* images>
+#      plus a copy of the cluster ingress signer (openshift-config-managed/default-ingress-cert)
+#      into the gateway's additional CA bundle, so sandboxes trust the MaaS gateway's certificate.
+#   3. Opt-in MaaS provider: a CronJob minting a MaaS key against the model's <model>-default
+#      subscription and rotating it (revoke the old key on renewal). The model's accessGroups must
+#      include system:serviceaccounts:openshell; keyTtl at most 2160h (RHOAI 3.5 MaaS rejects keys
+#      longer than 90 days); the gateway must keep OIDC off or the CronJob loses its mTLS sign-in.
+#   4. Air gap: mirror the FOUR Red Hat-built images plus the default sandbox image BY TAG —
+#      quay.io/opendatahub/odh-openshell-{gateway,supervisor,sandbox,cli}:v0.1.6-rhaiv.4 and
+#      registry.access.redhat.com/ubi9/ubi-minimal:9.8 — quay.io/opendatahub is not a Red Hat
+#      product registry, so the mirror host needs quay.io access and the cluster an ImageTagMirrorSet
+#      redirect (tag pulls). The supervisor and sandbox images are pulled only at FIRST sandbox
+#      creation: a missing mirror entry passes the install and fails then. The chart is vendored or
+#      pre-pulled; nothing in the cluster pulls it (Helm ignores the mirror sets).
+#
+# Revisit when RHOAI 3.7 EA (the RHAISTRAT-2717 target; its 3.7 EA1 Target Version is dated
+# 2027-01-20) ships FIPS-qualified OpenShell images (RHAIRFE-3368 / RHAI-56952), and check then:
+#   - the OpenTelemetry runtime contract (RHAI-49155) and managed MLflow trace delivery (RHAI-49143)
+#     for a tracing path into this manual's collector story;
+#   - SPIFFE/ServiceAccount answers for sandbox workloads (point 3 above) before any identity demo;
+#   - the Kata-guest isolation upgrade (RHBAS-1 / RHAISTRAT-2786, upstream proxy-pod topology
+#     NVIDIA/OpenShell#2885) as a possible isolation step beyond 24;
+#   - the RHOAI 3.6 GA release notes (target 2026-12-09) for the final support wording (the 3.6 EA
+#     notes and RHAISTRAT-2717 disagree: TP for images/SDK vs TP for the integration).
+#
+# Docs: RHOAI 3.5 release notes section 4.1 (OpenShell Developer Preview; the install guide in the
+#   agent-ops GitHub repository); RHOAI 3.6 EA release notes section 1.3.1 (Go SDK and midstream
+#   images/CLI as Technology Preview, integration still Developer Preview); NVIDIA OpenShell docs
+#   (Set Up OpenShell on Kubernetes; the OpenShift install guide); the Red Hat 3.5 launch blog
+#   "Beyond container boundaries: Kernel-level agent security in Red Hat OpenShift AI 3.5"
+#   (2026-09-01); Red Hat Developer articles "Layered sandboxing for AI agents: OpenShift and
+#   OpenShell" (2026-07-16) and "Securing third-party AI agents on Red Hat AI with OpenShell"
+#   (2026-11-17, the 3.6 BYOA framing).
+---
+# @if OPENSHELL_ENABLED
+# Gated for consistency with file 24's AGENT_SANDBOX_ENABLED: turning OPENSHELL_ENABLED=true renders
+# the notes above unchanged and STILL applies nothing. A future step 25 puts its objects below this
+# marker — only after FIPS-qualified images land (RHOAI 3.7, RHAISTRAT-2717) and the
+# SPIFFE/ServiceAccount questions in the header have a documented answer.
+# @endif
+
+# End of file 25: this file creates, changes and deletes nothing.

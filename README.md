@@ -77,6 +77,7 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 22 | `manifests/22-lightspeed.yaml` (optional) | 21 Ready (RAG client gives up otherwise); the MaaS key Secret and ingress CA ConfigMap from the header; InstallPlan approval | no |
 | 23 | `manifests/23-mlflow.yaml` (optional, `MLFLOW_ENABLED`) | 7; the `mlflowoperator` DSC patch and the `genAiTracing` patch from the header (both typed by hand) | no |
 | 24 | `manifests/24-agent-sandbox.yaml` (optional, `AGENT_SANDBOX_ENABLED`) | InstallPlan approval (Manual, pinned to `agent-sandbox-operator.v0.9.0`); the agents (13) for the SandboxTemplate's service account | no |
+| 25 | `manifests/25-openshell.yaml` (note only, `OPENSHELL_ENABLED`; ships no objects) | – (OpenShell stays out until RHOAI 3.7 FIPS, RHAISTRAT-2717) | no |
 
 ZTWIM first, then SPIRE, as SPIRE reads the trust domain and cluster name from the ZTWIM resource.
 If you plan to use SPIRE as the Service Mesh CA (14), set `CREATE_ONLY_MODE=true` on the ZTWIM

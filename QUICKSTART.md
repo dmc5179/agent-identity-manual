@@ -60,7 +60,7 @@ Authorino, Limitador, DNS or MCP gateway operators separately. A Kuadrant CR is 
 `mcp-gateway` Subscription is already
 done by the control plane; skip it.
 
-### Steps 0–27: apply files 0–24 in this order (step N applies file NN), then 25–27 run the scripts
+### Steps 0–28: apply files 0–24 in this order (step N applies file NN; 25 is a note-only file), then 26–28 run the scripts
 
 0. **Keycloak realm** ([GUIDE 0](GUIDE.md#0-prepare-15-min)) — creates the realm's clients, groups and token mappers that every later step trusts.
    Fill the `${...}` values: `./render.sh manifests/00-keycloak-realm-clients.json > realm-filled.json`.
@@ -184,11 +184,12 @@ done by the control plane; skip it.
     Check: `oc get csv -n agent-sandbox-system` shows the `agent-sandbox-operator` CSV Succeeded and
     `./verify.sh` prints the Agent Sandbox section; `./sandbox-rules-test.sh` runs the four
     guardrail checks inside a real sandbox.
-25. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
+25. **OpenShell (note only)** — `manifests/25-openshell.yaml` ships no objects and nothing to run: OpenShell, the RHOAI agent runtime built on Agent Sandbox, stays out of this manual until RHOAI 3.7 brings FIPS-qualified images (RHAISTRAT-2717) and an SPIFFE/ServiceAccount answer for the demo's identity story; the file records what an install would need and what to re-check.
+26. **Verify** ([GUIDE 6](GUIDE.md#6-verify)) — one line per component; fix every failure before the demo.
     Command: `./verify.sh`
-26. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
+27. **Rehearse** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — pre-flight and the plan of every step, with no pods created.
     Command: `./demo-run.sh --dry-run`
-27. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
+28. **Present** ([GUIDE 7](GUIDE.md#7-demo-a-fresh-trace-at-any-time)) — the live run; it waits for Enter between steps (see Run the demo).
     Command: `./demo-run.sh --pause`
 
 ## Run the demo
