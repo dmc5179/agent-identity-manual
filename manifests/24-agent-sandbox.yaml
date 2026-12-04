@@ -18,9 +18,19 @@
 # runc only: no runtimeClassName is set anywhere in this file, so sandbox pods use the default
 # container runtime — the docs' choice for trusted workloads ("For trusted workloads that do not
 # require hardware isolation, use the default container runtime", OSC 1.13 Agent Sandbox guide,
-# sections 2.1 and 4.2). Kata / peer pods via OpenShift sandboxed containers stay a later isolation
-# upgrade: kata-remote is not FIPS-tested (OSC 1.13 release notes, section 1.1) and has no
-# documented SPIFFE CSI path (KATA-6460, open).
+# sections 2.1 and 4.2).
+# Peer pods (Kata, runtimeClassName kata-remote, the only Kata option on AWS without bare-metal
+# nodes) are not used here, and not recommended yet for this demo (not verified live):
+#   - FIPS: kata-remote "is not yet fully supported and has not been tested for FIPS compliance"
+#     (OSC 1.13 release notes, section 1.1), with no FIPS target in any OSC release.
+#   - Identity: the ZTWIM SPIFFE socket comes from a node-local CSI driver, which a peer-pod VM does
+#     not get, so sandboxed agents would lose their SPIFFE IDs. SPIFFE for confidential containers is
+#     planned for OSC 1.15 through Trustee attestation (KATA-6460), a different mechanism.
+#   - Air gap: building the pod-VM image "requires external network connectivity" (OSC 1.13 AWS
+#     guide, section 2.2); a disconnected site needs a custom pre-built AMI.
+#   - Cost and disruption: the KataConfig reboots the workers when created and when removed, and
+#     every sandbox runs as its own EC2 instance.
+# Revisit with OSC 1.15 (KATA-6460) or a later Agent Sandbox release.
 # OpenShell — the RHOAI agent runtime built on Agent Sandbox — is a later follow-on for this manual
 # (RHOAI 3.5 release notes, section 4.1; FIPS excluded until RHOAI 3.7, RHAISTRAT-2717).
 #
