@@ -52,6 +52,8 @@
 #   oc get csv -n agent-sandbox-system                    # wait: Succeeded
 # Check: ./verify.sh (Agent Sandbox section), and
 #   oc get sandboxtemplate agent-stub -n ${AGENT_NAMESPACE}
+#   oc get networkpolicy -n ${AGENT_NAMESPACE}    # no agent-stub-network-policy (see the template)
+#   oc get pod -n ${AGENT_NAMESPACE} -l sandboxed-agent=true -o jsonpath='{.items[*].spec.dnsPolicy}'   # ClusterFirst
 ---
 # @if AGENT_SANDBOX_ENABLED
 apiVersion: v1
@@ -100,6 +102,19 @@ metadata:
   name: agent-stub
   namespace: ${AGENT_NAMESPACE}
 spec:
+  # Unmanaged: the controller leaves networking to this file. With the default (Managed) and no
+  # spec.networkPolicy, 0.9.0 does two things (both seen live on the demo cluster, 2026-12-05):
+  #   - it rewrites the pods' DNS to dnsPolicy: None with public resolvers 8.8.8.8 and 1.1.1.1, so
+  #     *.svc names stop resolving (and an air-gapped cluster has no DNS at all), and turns
+  #     automountServiceAccountToken off when it is not set;
+  #   - it adds <template>-network-policy (ingress from the sandbox router only, egress to
+  #     0.0.0.0/0 except 10/8, 172.16/12, 192.168/16, 169.254/16). That policy selects pods by
+  #     agents.x-k8s.io/sandbox-template-ref-hash, a label 0.9.0 does not put on the pods, so it
+  #     isolates nothing.
+  # With Unmanaged, template and warm-pool pods keep ClusterFirst DNS, the token setting below and
+  # the labels set here (agent-identity, sandboxed-agent), so Guardrail 2 at the bottom of this
+  # file and 03's ClusterSPIFFEID select them.
+  networkPolicyManagement: Unmanaged
   # service: true would create the sandbox's headless Service for traffic through the sandbox
   # router (Sandbox CR field, guide section 4.1; the router itself is section 4.3). The demo hops
   # exec inside the sandbox and read logs, so no Service is needed; set it when you want
@@ -198,8 +213,10 @@ spec:
 ---
 # Guardrail 2: what a sandboxed agent may reach. An egress NetworkPolicy selecting our own
 # sandboxed-agent label makes egress default-deny for exactly those pods; only the destinations
-# listed below are allowed, everything else is denied. The plain agents from 13 do not carry the
-# label and are untouched. RBAC is unchanged: 13's namespace-scoped view RoleBinding still applies
+# listed below are allowed, everything else is denied. Select sandbox pods by labels you set
+# in the pod template (as here), not by the controller's template-ref-hash label, which 0.9.0
+# does not put on pods; any template you add also needs networkPolicyManagement: Unmanaged (see
+# the SandboxTemplate above). The plain agents from 13 do not carry the label and are untouched. RBAC is unchanged: 13's namespace-scoped view RoleBinding still applies
 # to the sandbox's service account, and nothing here grants Secrets — a sandboxed agent that reads
 # a Secret over the API is refused with 403 (that is demo-run.sh step 5's test b).
 # The SPIRE agent socket is a CSI volume, not a network path — no egress rule for it.
