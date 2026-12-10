@@ -108,7 +108,8 @@
 # Undo by setting it back to false. The project page gets no Agents tab. To try it for one browser
 # without changing the cluster, open the dashboard with ?devFeatureFlags in the URL and turn on
 # agentOps (and agentOpsDeploy, a dashboard-only flag the CRD does not have) in the Feature Flags
-# menu. Not checked: whether Sandbox CRs created by step 24 (not by OpenShell) appear in the list.
+# menu. Only OpenShell-managed sandboxes are listed: a Sandbox CR created directly (as step 24 does,
+# no openshell.ai labels) ran Ready in the same project but did not appear (checked 2026-12-10).
 
 # @if OPENSHELL_ENABLED
 # Gated for consistency with file 24's AGENT_SANDBOX_ENABLED: turning OPENSHELL_ENABLED=true renders
