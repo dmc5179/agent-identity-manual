@@ -44,7 +44,9 @@
 #      (the chart's pkiInitJob polls for it; BackendTLSPolicy gives end-to-end TLS on 4.22+), a
 #      default StorageClass (the gateway's database is a PVC), and a CNI that enforces ingress AND
 #      egress NetworkPolicy (NVIDIA docs' warning: "OpenShell creates the policies, but Kubernetes
-#      accepts them even when no CNI enforces them"). Kernel: OpenShift 4.19+ (RHCOS 4.16-4.18
+#      accepts them even when no CNI enforces them"). The driver also gives each sandbox's supervisor
+#      an allow-all egress NetworkPolicy, which overrides a namespace default-deny (RHAI-151053);
+#      back it with an AdminNetworkPolicy and an EgressFirewall. Kernel: OpenShift 4.19+ (RHCOS 4.16-4.18
 #      kernels lack Landlock and the sandbox startup probe fails — NVIDIA OpenShell docs,
 #      "OpenShift"); 4.22 satisfies this. The nf_tables/nft_reject(+_inet)/veth kernel modules
 #      (RHBAS-4) are a KATA-GUEST requirement only: runc sandbox pods use the node kernel and need

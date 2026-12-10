@@ -571,7 +571,7 @@ egress off, the check reports the network block instead, which is also a correct
 rules test the privileged-pod create is DENIED by RBAC (the demo service account cannot create
 pods; the restricted SCC would also deny it) — RBAC answers before any SCC check. The sandbox
 router ships unauthenticated by
-design (`ALLOW_UNAUTHENTICATED_ROUTER=true`, Technology Preview); file 24 adds a NetworkPolicy that
+design (`ALLOW_UNAUTHENTICATED_ROUTER=true`, Technology Preview; authentication requested in RFE-10265); file 24 adds a NetworkPolicy that
 limits it to the agent namespace — do not expose a Route to the router without narrowing that
 policy first. On a FIPS cluster, the operator's CSV declares `fips-compliant: false` (read from the
 v0.9.0 bundle): like ZTWIM, it runs unsupported (see "On a FIPS cluster" in section 0). runc only:

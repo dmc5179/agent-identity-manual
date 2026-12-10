@@ -106,11 +106,11 @@ spec:
   # spec.networkPolicy, 0.9.0 does two things (both seen live on the demo cluster, 2026-12-05):
   #   - it rewrites the pods' DNS to dnsPolicy: None with public resolvers 8.8.8.8 and 1.1.1.1, so
   #     *.svc names stop resolving (and an air-gapped cluster has no DNS at all), and turns
-  #     automountServiceAccountToken off when it is not set;
+  #     automountServiceAccountToken off when it is not set (KATA-6631);
   #   - it adds <template>-network-policy (ingress from the sandbox router only, egress to
   #     0.0.0.0/0 except 10/8, 172.16/12, 192.168/16, 169.254/16). That policy selects pods by
   #     agents.x-k8s.io/sandbox-template-ref-hash, a label 0.9.0 does not put on the pods, so it
-  #     isolates nothing.
+  #     isolates nothing (KATA-6630).
   # With Unmanaged, template and warm-pool pods keep ClusterFirst DNS, the token setting below and
   # the labels set here (agent-identity, sandboxed-agent), so Guardrail 2 at the bottom of this
   # file and 03's ClusterSPIFFEID select them.
@@ -183,7 +183,8 @@ spec:
 # ALLOW_UNAUTHENTICATED_ROUTER=true and "does not require authentication and accepts proxied
 # requests without validating an Authorization: Bearer header" — "not suitable for production or
 # multitenant clusters without additional network-level access controls" (OSC 1.13 release notes,
-# section 3.2, Known limitations). The Red Hat 0.9.0 bundle ships NO NetworkPolicy for the router
+# section 3.2, Known limitations; router authentication and namespace scoping requested in
+# RFE-10265). The Red Hat 0.9.0 bundle ships NO NetworkPolicy for the router
 # (bundle manifests checked 2026-11-30), so this file adds one. The demo creates no Route to the
 # router (the guide's Route step is section 4.4; do not apply one without narrowing this policy).
 # Router facts: deployment sandbox-router-deployment, Service sandbox-router-svc, proxy port 8080
