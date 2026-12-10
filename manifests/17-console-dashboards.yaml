@@ -23,7 +23,7 @@
 #     -p '{"spec":{"monitoring":{"metrics":{"replicas":1,"storage":{"size":"5Gi","retention":"2d"}}}}}'
 #   check: field forms: oc explain dscinitializations.dscinitialization.opendatahub.io.spec.monitoring.metrics.storage
 # 2. The Usage tab in the RHOAI dashboard:
-#   oc patch odhdashboardconfig odh-dashboard -n redhat-ods-applications --type=merge \
+#   oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications --type=merge \
 #     -p '{"spec":{"dashboardConfig":{"observabilityDashboard":true}}}'
 #   check: the object name: oc get odhdashboardconfig -n redhat-ods-applications
 # 3. Kuadrant metrics (kuadrant_allowed, kuadrant_denied):

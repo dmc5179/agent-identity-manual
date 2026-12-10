@@ -577,7 +577,9 @@ policy first. On a FIPS cluster, the operator's CSV declares `fips-compliant: fa
 v0.9.0 bundle): like ZTWIM, it runs unsupported (see "On a FIPS cluster" in section 0). runc only:
 no `runtimeClassName` is set anywhere, so sandbox pods use the default container runtime; Kata or
 peer pods via OpenShift sandboxed containers stay a later isolation upgrade (kata-remote is not
-FIPS-tested and has no documented SPIFFE CSI path).
+FIPS-tested and has no documented SPIFFE CSI path). The RHOAI dashboard can list sandboxes under AI
+hub > Agents once the Developer Preview flag `agentOps` is on: see the end of
+`manifests/25-openshell.yaml` for the patch (seen live with OpenShell-created sandboxes only).
 
 ## 8. MCP tools through the MCP gateway
 

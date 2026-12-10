@@ -95,6 +95,21 @@
 #   OpenShell" (2026-07-16) and "Securing third-party AI agents on Red Hat AI with OpenShell"
 #   (2026-11-17, the 3.6 BYOA framing).
 ---
+# RHOAI dashboard view of OpenShell sandboxes (checked live 2026-12-10 on RHOAI 3.5.2, against a
+# test OpenShell install outside this manual): AI hub > Agents lists the Sandbox CRs in the
+# selected project, for example resource type agent, workload status Ready, Sandbox "Sandboxed". It
+# is behind the dashboard flag agentOps (OdhDashboardConfig CRD: "enables the Agent Ops features in
+# the Gen AI Studio"; the dashboard titles it "Deploy agents"). The RHOAI 3.5 release notes describe
+# the view as a Developer Preview but name no flag. It is off by default. Run once:
+#   oc patch odhdashboardconfig odh-dashboard-config -n redhat-ods-applications --type=merge \
+#     -p '{"spec":{"dashboardConfig":{"agentOps":true}}}'
+#   check: oc get odhdashboardconfig odh-dashboard-config -n redhat-ods-applications \
+#     -o jsonpath='{.spec.dashboardConfig.agentOps}'   # expect: true
+# Undo by setting it back to false. The project page gets no Agents tab. To try it for one browser
+# without changing the cluster, open the dashboard with ?devFeatureFlags in the URL and turn on
+# agentOps (and agentOpsDeploy, a dashboard-only flag the CRD does not have) in the Feature Flags
+# menu. Not checked: whether Sandbox CRs created by step 24 (not by OpenShell) appear in the list.
+
 # @if OPENSHELL_ENABLED
 # Gated for consistency with file 24's AGENT_SANDBOX_ENABLED: turning OPENSHELL_ENABLED=true renders
 # the notes above unchanged and STILL applies nothing. A future step 25 puts its objects below this
