@@ -318,7 +318,8 @@ vi vars.env                                        # OGX_DB_HOST: the database e
 When auth is on, OGX (manifests/10-ogx.yaml) accepts only Keycloak tokens whose `aud` claim includes the
 `ogx-api` audience; how to mint one for the demo is in section 7.
 
-Optional: `manifests/12-authpolicy-agent-or-user.yaml` (gateway accepts a Keycloak user OR a SPIRE agent) and
+Optional: `manifests/12-authpolicy-agent-or-user.yaml` (gateway accepts a Keycloak user OR a SPIRE agent: either
+one is enough, so it cannot require a person and an agent on the same request; the file header says why) and
 `manifests/14-service-mesh.yaml` (read it fully first: it can break OpenShift's Gateway API).
 
 ## 5. In your agent code
@@ -349,6 +350,35 @@ def handle(user_id, call_next_agent):
 For calls to another service, get a JWT-SVID with `fetch_jwt_svid(audience={"<audience>"})` and send it
 as `Authorization: Bearer`. The receiver verifies it against `$SPIRE_JWT_ISSUER` (file 12 does this in
 Connectivity Link).
+
+**What the agent process may hold.** The agent's own short-lived identity: its X.509 or JWT-SVID from
+the SPIFFE socket (X.509 1 hour, JWT 5 minutes, file 02), and its projected ServiceAccount token, which
+section 8 sends to the MCP gateway. It does not hold:
+
+- a user's password, or a user's refresh token;
+- a model API key or a MaaS key;
+- any Secret mounted as a file or set as an environment variable.
+
+User identity reaches the agent as the `user.id` baggage value, not as a credential. Two exceptions in
+this guide are demo-only:
+
+- the section 7 demo passes a minted user token (`DEMO_OGX_TOKEN`) to the OGX hop;
+- the section 8 playground keeps the token the person pastes and sends it to the MCP gateway, so that
+  OpenShift RBAC runs as that person.
+
+A production design that acts for a user exchanges tokens at a gateway or broker. The agent never sees
+the user's token or the final token the tool receives; that pattern is not built here. To check a running
+agent, list names only, never values:
+
+```bash
+P=$(oc get pods -n "$AGENT_NAMESPACE" -l agent-identity=true -o name | head -1)
+oc get "$P" -n "$AGENT_NAMESPACE" -o json \
+  | jq -r '.spec.containers[] | .name as $c | ((.env // [])[] | "\($c) env \(.name) \(if .valueFrom.secretKeyRef then "FROM-SECRET" else "" end)"), ((.envFrom // [])[] | "\($c) envFrom \(.secretRef.name // .configMapRef.name)")'
+oc get "$P" -n "$AGENT_NAMESPACE" -o json | jq -r '.spec.volumes[] | "\(.name) \(keys - ["name"] | join(","))"'
+```
+
+Expected: no `FROM-SECRET` env, no `envFrom` Secret, and volumes limited to the SPIFFE CSI volume and the
+projected ServiceAccount token (`kube-api-access-*`).
 
 ## 6. Verify
 
@@ -712,6 +742,10 @@ ConfigMap key is missing or the playground needs reopening.
 | MCP server registrations NotReady: `no matching mcpgatewayextensions for attached listener` | The public listener and the internal `*.mcp.local` listener do not share the same port; the controller matches registrations to the MCPGatewayExtension by listener port (8) |
 | `tools/call` fails with: `Kagenti MCP Broker does not forward tool calls` | The extension's router EnvoyFilter is missing (the extension is not Ready) or stale after a listener port change: delete it so the controller recreates it (8) |
 | A registered MCP server's tools are missing from `tools/list` for some clients | The gateway partitions tools by MCP protocol version; set `spec.supportedProtocolVersions` on the server's MCPServerRegistration (8) |
+| `oc delete mcpserverregistration` never returns; the object keeps `mcp.kuadrant.io/finalizer` | The operator cannot finish while the HTTPRoute the registration targets still exists (MCP Gateway 0.7.1). Delete the HTTPRoute first; the finalizer clears in seconds. The broker is not the cause |
+| An `MCPServer` stays `Ready=False`, `MCPEndpointUnavailable`, but agents can call its tools | The RHOAI MCP lifecycle operator probes `initialize` from its own pod, and a NetworkPolicy that admits only the gateway (8) blocks it. Judge health by the Deployment, the registration's `Ready` and `discoveredTools`, and a call through the gateway, not by waiting on `MCPServer` Ready |
+| Every request through a gateway fails right after an AuthPolicy change; the Wasm log says `Unsupported field in OkHttpResponse` | The policy's `response.success` uses a field the Kuadrant Wasm shim does not support, and it fails closed. Use only `response.success.headers` (12) |
+| Gateway or MCP server spans are not in the agent's trace | The MCP gateway broker forwards no trace context on its internal hop; only the agent's own `tools/call` span joins (TRACE-FORMAT.md) |
 | Users lose access they had through a Group after the switch | Group membership now comes only from the token's `groups` claim: create the Keycloak group with the same name and add the users (3) |
 | An app shows a login page that never completes after the switch | It uses an OpenShift OAuth client or oauth-proxy; give it its own Keycloak client (3) |
 | Dashboard sign-in says access denied after a Keycloak realm (re)import; Keycloak logs `CODE_TO_TOKEN_ERROR invalid_client_credentials` for the gateway client | The dashboard's auth proxy Secret `kube-auth-proxy-creds` (namespace `openshift-ingress`, key `OAUTH2_PROXY_CLIENT_SECRET`) still holds the old client secret: the operator did not resync it from the Secret named in `GatewayConfig spec.oidc.clientSecretRef` (`keycloak-gateway-client`, 5). Copy the current value in without printing it, then restart the proxy: `v=$(oc get secret keycloak-gateway-client -n openshift-ingress -o jsonpath='{.data.clientSecret}'); oc patch secret kube-auth-proxy-creds -n openshift-ingress --type=merge -p "{\"data\":{\"OAUTH2_PROXY_CLIENT_SECRET\":\"$v\"}}"; unset v; oc rollout restart deploy/kube-auth-proxy -n openshift-ingress` |

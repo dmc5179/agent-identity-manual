@@ -30,6 +30,13 @@
 #   - The docs-server registration sets supportedProtocolVersions because that server answers the
 #     MCP handshake in only one protocol version; without it the gateway hides the server from
 #     clients on the other version.
+#   - Removing a server: delete its HTTPRoute BEFORE its MCPServerRegistration. In the other order
+#     the registration's finalizer never clears and the delete hangs (MCP Gateway 0.7.1).
+#   - Behind the gateway-only NetworkPolicy, an RHOAI MCPServer for the same server never shows
+#     Ready (the lifecycle operator probes from its own pod). Check the Deployment, the
+#     registration's Ready and discoveredTools, and a call through the gateway instead.
+#   - The broker forwards no trace context, and sets x-mcp-toolname on initialize and
+#     notifications/initialized as well as tools/call: filter on x-mcp-method (TRACE-FORMAT.md).
 # @if MCP_OPENSHIFT
 # The MCP server for Red Hat OpenShift is Technology Preview (OCP 4.22 "AI applications", Helm
 # chart redhat-openshift-mcp-server 0.3.0). Install it read-only, denying Secrets, with no Ingress

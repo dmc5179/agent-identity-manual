@@ -4,6 +4,11 @@
 # Docs: OCP 4.22 Security and compliance, ch. 12 (Deploying ZTWIM operands)
 # Field values below are what ran on our lab (ZTWIM 1.1.3); caSubject, datastore, jwtIssuer and
 # persistence are required by the CRD.
+# SPIRE_JWT_ISSUER: keep the host short (spire-oidc.<apps domain>). managedRoute uses the host as
+# the Route host, and a first label over 63 characters (the long default name the docs lead to is
+# 73) leaves RouteAvailable=False while everything else looks healthy. render.sh refuses such a
+# value. After applying, check that both CRs carry the same jwtIssuer and that the Route exists:
+#   oc get spireoidcdiscoveryprovider cluster -o jsonpath='{.status.conditions[?(@.type=="RouteAvailable")].status}'
 # CPU: KB 7146516 / OCPBUGS-90556 report spire-server near 2 cores idle. Our lab measured 7m CPU,
 # 327Mi (2026-11-24, 8 nodes). Watch it: oc adm top pod -n zero-trust-workload-identity-manager
 ---

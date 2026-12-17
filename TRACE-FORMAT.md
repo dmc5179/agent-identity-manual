@@ -106,6 +106,15 @@ With the demo's optional MCP step, the last agent also records one real MCP call
 W3C `traceparent` links an agent's call to the next agent or to OGX, so one trace ID covers the
 whole user → agent → agent → OGX → model chain. W3C `baggage` carries `user.id` between agents.
 
+The MCP gateway hop is the exception. The gateway's broker opens its own session to the MCP server and
+forwards neither `traceparent` nor `baggage`, so spans on the internal hop do not join the agent's trace
+(MCP Gateway 0.7.1; upstream #575 left the broker hop out). The agent's own `tools/call` CLIENT span is
+still in the trace. Anything that joins gateway or MCP server records to it afterwards, by time for
+example, is a heuristic: label it as such. The broker also sets `x-mcp-toolname` on all three requests of
+the session it opens per call (`initialize`, `notifications/initialized`, `tools/call`). A per-tool
+policy, log query or count must also check `x-mcp-method == tools/call`, or it sees each call three
+times. Source: CAI Field Manual, docs/upstream-issues/mcp-gateway-broker-trace-propagation.md.
+
 ## Metrics, if you take them too
 
 OGX also sends OTLP metrics when the same variables are set (our collector currently takes traces

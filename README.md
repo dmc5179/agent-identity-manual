@@ -64,7 +64,7 @@ The numbered files are in [`manifests/`](manifests/), in apply order; the script
 | 9 | `manifests/09-tracing-ui.yaml` | 7, COO | no |
 | 10 | `manifests/10-ogx.yaml` | 0, 8 | no |
 | 11 | `manifests/11-kuadrant.yaml` | Connectivity Link 1.5 operator | no |
-| 12 | `manifests/12-authpolicy-agent-or-user.yaml` (optional) | 2, RHCL, an HTTPRoute | no |
+| 12 | `manifests/12-authpolicy-agent-or-user.yaml` (optional; a person OR an agent, not both) | 2, RHCL, an HTTPRoute | no |
 | 13 | `manifests/13-example-agent.yaml` | 3, 8 | no |
 | 14 | `manifests/14-service-mesh.yaml` (optional) | see the file: read before applying | can break Gateway API |
 | 15 | `manifests/15-mcp-gateway.yaml` | Connectivity Link 1.5 (MCP gateway operator), a Kuadrant CR; the MCP server for Red Hat OpenShift installed by Helm; apply before 18 | no |

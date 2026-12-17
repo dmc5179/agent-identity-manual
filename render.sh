@@ -27,6 +27,19 @@ f="${args[0]}"; mode="${args[1]:-}"
 [ -f "$f" ] || { [ -f "manifests/$f" ] && f="manifests/$f"; }
 [ -f "$f" ] || { echo "no such file: $f (the numbered files are in manifests/)" >&2; exit 1; }
 set -a; . ./vars.env; set +a
+# ZTWIM's managed Route uses the SPIRE issuer's host as its Route host, and a DNS label is at most
+# 63 characters. A longer first label leaves RouteAvailable=False (ManagedRouteCreationFailed)
+# while everything else looks healthy, so stop before applying a file that uses the issuer.
+# shellcheck disable=SC2016  # literal ${SPIRE_JWT_ISSUER} on purpose
+if grep -qF '${SPIRE_JWT_ISSUER}' "$f" && [ -n "${SPIRE_JWT_ISSUER:-}" ]; then
+  spire_host="${SPIRE_JWT_ISSUER#*://}"; spire_host="${spire_host%%[/:]*}"
+  spire_label="${spire_host%%.*}"
+  if [ "${#spire_label}" -gt 63 ]; then
+    echo "ERROR: SPIRE_JWT_ISSUER host label '$spire_label' is ${#spire_label} characters; DNS allows 63." >&2
+    echo "       Use a short host such as https://spire-oidc.\${APPS_DOMAIN} (the same value in SpireServer and SpireOIDCDiscoveryProvider)." >&2
+    exit 1
+  fi
+fi
 vars="$(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/${\1}/p' vars.env | tr '\n' ' ')"
 # Flag blocks (before envsubst): the "# @if VAR" and "# @endif" marker lines are dropped, and the
 # lines between them are kept only when VAR is exactly "true" in vars.env; unknown or unset counts

@@ -1,7 +1,14 @@
-# Step 12 (optional): enforce "a known agent OR a signed-in user" at the gateway, using
-# Connectivity Link (Authorino). Accepts Keycloak tokens (people) and SPIRE JWT-SVIDs (agents),
-# and passes the identity to the backend as headers. Example target: an HTTPRoute in front of
-# an agent or OGX (OGX then uses its upstream_header auth provider).
+# Step 12 (optional): issuer-alternative authentication at the gateway, using Connectivity Link
+# (Authorino). A request passes with EITHER a Keycloak token (a person) OR a SPIRE JWT-SVID (an
+# agent), and the identity goes to the backend as headers. Example target: an HTTPRoute in front
+# of an agent or OGX (OGX then uses its upstream_header auth provider).
+# This policy does NOT require a person AND an agent on the same request. Authorino tries the
+# authentication entries as alternatives, and the first one that validates wins (CAI Field Manual,
+# reference/mcp-gateway-authorino.md). Requiring both means one token that carries both, such as
+# a Keycloak token exchange with the person in sub and the agent client in azp, and an
+# authorization rule that checks the exact azp. That is not built here.
+# The SPIFFE rule below only checks the namespace prefix, so every selected ServiceAccount in the
+# agent namespace passes it.
 # Docs: RHCL 1.5 AuthPolicy (kuadrant.io/v1); SPIRE OIDC discovery in OCP 4.22 Security and
 #   compliance, ch. 12.
 # UNTESTED as a whole: Authorino JWT auth against Keycloak is tested on our lab; against the SPIRE
@@ -9,6 +16,9 @@
 # Notes:
 #   - Authorino must trust both issuers' TLS. Private CA -> bare 401 (CONNLINK-2027).
 #   - Any cache TTL must be below the 5m token lifetime.
+#   - Under response.success, use only "headers". Other fields (response_headers_to_add,
+#     headers_to_remove, query parameter fields) make the Kuadrant Wasm shim fail every request
+#     closed. Test a changed policy on a freshly restarted gateway pod.
 #   - If OGX trusts these headers, OGX must be reachable ONLY through this gateway (OGX docs 3.3.2).
 ---
 apiVersion: kuadrant.io/v1
