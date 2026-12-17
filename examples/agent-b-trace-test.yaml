@@ -55,9 +55,20 @@ spec:
                 HTTPServer(("", 8080), H).serve_forever()
           command: ["sh", "-c", "python3 -c \"import spiffe\" 2>/dev/null || pip install -q --target /tmp/pylib${PIP_INDEX_URL:+ --index-url $PIP_INDEX_URL}${PIP_TRUSTED_HOST:+ --trusted-host $PIP_TRUSTED_HOST} spiffe; PYTHONPATH=$PYTHONPATH:/tmp/pylib exec python3 -c \"$SERVER\""]
           ports: [{containerPort: 8080}]
-          volumeMounts: [{name: spiffe-workload-api, mountPath: /spiffe-workload-api, readOnly: true}]
+          volumeMounts:
+            - {name: spiffe-workload-api, mountPath: /spiffe-workload-api, readOnly: true}
+            # @if AGENT_KEYCLOAK_TOKEN
+            - {name: keycloak-token, mountPath: /var/run/secrets/keycloak, readOnly: true}
+            # @endif
       volumes:
         - {name: spiffe-workload-api, csi: {driver: csi.spiffe.io, readOnly: true}}
+        # @if AGENT_KEYCLOAK_TOKEN
+        # Keycloak-audience token for client authentication, as for agent A in 13.
+        - name: keycloak-token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: "${KEYCLOAK_ISSUER}", expirationSeconds: 600, path: keycloak-token}
+              # @endif
 ---
 apiVersion: v1
 kind: Service

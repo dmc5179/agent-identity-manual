@@ -366,6 +366,39 @@ this guide are demo-only:
 - the section 8 playground keeps the token the person pastes and sends it to the MCP gateway, so that
   OpenShift RBAC runs as that person.
 
+**Per-agent Keycloak clients.** Each agent can have a confidential Keycloak client that authenticates
+without a stored secret. Set `AGENT_CLIENT_AUTH=kubernetes` when Keycloak runs in the cluster, or set it
+to `spiffe` when Keycloak runs outside the cluster. The SPIFFE mode is Technology Preview in RHBK 26.6
+and requires the `spiffe` feature, which restarts Keycloak. Copy `agents.json.example` to the ignored
+`agents.json`, list each namespace and ServiceAccount, and preview the changes:
+
+```bash
+./keycloak-agent-clients.sh agents --dry-run
+./keycloak-agent-clients.sh agents
+```
+
+The script changes the sign-in realm and can replace its client authentication flow. Take a Keycloak
+snapshot first, and test console and dashboard sign-in afterward. The script stops before any change
+when a client of the same name was made by hand, is bound to another ServiceAccount, or has role scope
+mappings or default client scopes it did not set; fix those by hand. Set `AGENT_KEYCLOAK_TOKEN=true` to
+mount a Keycloak-audience token in agents A and B (step 13 and `examples/agent-b-trace-test.yaml`).
+These clients establish the agent's identity only; token exchange is not enabled.
+
+To check one, send the mounted token as a client assertion from inside the agent pod. Leave out
+`client_id`: Keycloak finds the client from the token's subject, and rejects a `client_id` that differs
+from it.
+
+```bash
+curl -s "$KEYCLOAK_ISSUER/protocol/openid-connect/token" -d grant_type=client_credentials \
+  --data-urlencode client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer \
+  --data-urlencode client_assertion@/var/run/secrets/keycloak/keycloak-token
+```
+
+Expected: `unauthorized_client` with `Client not enabled to retrieve service account`. The client
+authenticated, and the grant is off. `invalid_client` means it did not authenticate; a token without the
+`KEYCLOAK_ISSUER` audience gives `Invalid token audience`. Add `--cacert` with the router CA if the image does
+not trust it.
+
 A production design that acts for a user exchanges tokens at a gateway or broker. The agent never sees
 the user's token or the final token the tool receives; that pattern is not built here. To check a running
 agent, list names only, never values:
@@ -377,8 +410,9 @@ oc get "$P" -n "$AGENT_NAMESPACE" -o json \
 oc get "$P" -n "$AGENT_NAMESPACE" -o json | jq -r '.spec.volumes[] | "\(.name) \(keys - ["name"] | join(","))"'
 ```
 
-Expected: no `FROM-SECRET` env, no `envFrom` Secret, and volumes limited to the SPIFFE CSI volume and the
-projected ServiceAccount token (`kube-api-access-*`).
+Expected: no `FROM-SECRET` env, no `envFrom` Secret, and volumes limited to the SPIFFE CSI volume, the
+projected ServiceAccount token (`kube-api-access-*`), the OpenTelemetry operator's injected
+`opentelemetry-auto-instrumentation-python` emptyDir, and `keycloak-token` when `AGENT_KEYCLOAK_TOKEN` is on.
 
 ## 6. Verify
 

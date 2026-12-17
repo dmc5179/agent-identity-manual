@@ -59,11 +59,25 @@ spec:
             - name: spiffe-workload-api
               mountPath: /spiffe-workload-api
               readOnly: true
+            # @if AGENT_KEYCLOAK_TOKEN
+            - name: keycloak-token
+              mountPath: /var/run/secrets/keycloak
+              readOnly: true
+              # @endif
       volumes:
         - name: spiffe-workload-api
           csi:
             driver: csi.spiffe.io     # from 02 (SpiffeCSIDriver.pluginName)
             readOnly: true
+        # @if AGENT_KEYCLOAK_TOKEN
+        - name: keycloak-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: ${KEYCLOAK_ISSUER}
+                  expirationSeconds: 600
+                  path: keycloak-token
+                  # @endif
 ---
 # RBAC for the MCP tool call (GUIDE 7): the MCP server for Red Hat OpenShift runs every tool call
 # with the caller's own token, so the caller needs its own RBAC. Namespace-scoped view only, never
