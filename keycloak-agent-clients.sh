@@ -59,7 +59,14 @@ if [ -n "${KEYCLOAK_POD:-}" ] && [ -n "${KEYCLOAK_NAMESPACE:-}" ]; then
   command -v oc >/dev/null || { echo "oc is required when KEYCLOAK_POD and KEYCLOAK_NAMESPACE are set" >&2; exit 1; }
   if [ "$user_set_config" -eq 0 ]; then KCADM_CONFIG="/tmp/kcadm-agent-clients.config"; fi
   echo "running kcadm inside pod $KEYCLOAK_POD (namespace $KEYCLOAK_NAMESPACE), kcadm config file: $KCADM_CONFIG"
-  kcadm() { oc exec -i -n "$KEYCLOAK_NAMESPACE" "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh "$@" --config "$KCADM_CONFIG"; }
+  # Only create and update read a payload from stdin. Every other call gets no stdin, so that
+  # oc exec cannot swallow the input of a surrounding while-read loop.
+  kcadm() {
+    case "$1" in
+      create|update) oc exec -i -n "$KEYCLOAK_NAMESPACE" "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh "$@" --config "$KCADM_CONFIG" ;;
+      *) oc exec -n "$KEYCLOAK_NAMESPACE" "$KEYCLOAK_POD" -- /opt/keycloak/bin/kcadm.sh "$@" --config "$KCADM_CONFIG" </dev/null ;;
+    esac
+  }
 else
   command -v kcadm.sh >/dev/null || {
     echo "kcadm.sh is not on PATH and KEYCLOAK_POD/KEYCLOAK_NAMESPACE are not set." >&2
@@ -104,6 +111,7 @@ plan_or_write() {
   case "$action" in
     create*) kcadm create "$endpoint" -r "$realm" -f - <<<"$payload" >/dev/null ;;
     update*) kcadm update "$endpoint" -r "$realm" -f - <<<"$payload" >/dev/null ;;
+    delete*) kcadm delete "$endpoint" -r "$realm" >/dev/null ;;
     *) echo "internal error: unknown write action $action" >&2; exit 1 ;;
   esac
   echo "$action"
@@ -141,6 +149,87 @@ if ! jq -e '
   echo "invalid inventory: expected unique DNS-1123 namespace/serviceAccount pairs that give unique client ids, no default ServiceAccount, and client ids no longer than 255 characters" >&2
   exit 1
 fi
+# The optional broker turns on delegation (GUIDE section 5): it exchanges a person's token for one
+# addressed to a single agent, and that agent exchanges it again for the final token.
+if ! jq -e '
+  (has("broker") | not) or
+  (.broker | type == "object" and
+    (.namespace | type == "string" and (contains("\n") | not) and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$") and length <= 63) and
+    (.serviceAccount | type == "string" and (contains("\n") | not) and test("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$") and length <= 63) and
+    .serviceAccount != "default") and
+  ([.broker.namespace, .broker.serviceAccount] as $b | all(.agents[]; [.namespace, .serviceAccount] != $b))
+' <<<"$inventory_json" >/dev/null; then
+  echo "invalid inventory: broker must be a DNS-1123 namespace/serviceAccount pair, not default, and not also an agent" >&2
+  exit 1
+fi
+principals="$(jq -c '
+  [(.broker // empty | {namespace, serviceAccount, kind: "broker", clientId: ("broker-" + .namespace + "-" + .serviceAccount)}),
+   (.agents[] | {namespace, serviceAccount, kind: "agent", clientId: ("agent-" + .namespace + "-" + .serviceAccount)})]' <<<"$inventory_json")"
+delegation=0
+exchange_enabled=false
+# Set even without a broker, so that a later run without one recognises and removes its mappers.
+AGENT_EXCHANGE_AUDIENCE="${AGENT_EXCHANGE_AUDIENCE:-oc-cli}"
+# Unset means oc-cli; set but empty means no sign-in client offers the scope. Words are client ids;
+# globbing is off for the split.
+user_clients=()
+set -f
+read -r -a user_clients <<<"${DELEGATION_USER_CLIENTS-oc-cli}"
+set +f
+if jq -e 'has("broker")' <<<"$inventory_json" >/dev/null; then
+  delegation=1
+  exchange_enabled=true
+  broker_client_id="$(jq -r '.[] | select(.kind == "broker") | .clientId' <<<"$principals")"
+  [ "${#user_clients[@]}" -gt 0 ] || echo "WARNING: DELEGATION_USER_CLIENTS is empty: no sign-in client offers scope agent-delegation" >&2
+fi
+delegation_scope="agent-delegation"
+
+# A mapper is this script's when it is an audience mapper named aud-<target> whose target is a
+# client this script manages or AGENT_EXCHANGE_AUDIENCE. Any other mapper, aud-* or not, is foreign:
+# the script refuses to run rather than delete or keep it silently.
+# shellcheck disable=SC2016  # jq code, expanded by jq
+OURS_JQ='def ours($t): ((.config // {})["included.client.audience"] // "") as $a |
+  .protocolMapper == "oidc-audience-mapper" and .name == ("aud-" + $a) and ([$a] | inside($t));'
+# aud_mapper <target-client-id>: an audience mapper that adds one client to access tokens only.
+aud_mapper() {
+  jq -nc --arg t "$1" '{name: ("aud-" + $t), protocol: "openid-connect", protocolMapper: "oidc-audience-mapper",
+    config: {"included.client.audience": $t, "access.token.claim": "true", "id.token.claim": "false",
+      "introspection.token.claim": "true", "userinfo.token.claim": "false"}}'
+}
+# wanted_mappers <principal-json>: the audience mappers that principal's client must carry.
+wanted_mappers() {
+  if [ "$delegation" -eq 0 ]; then echo '[]'; return; fi
+  if [ "$(jq -r .kind <<<"$1")" = broker ]; then
+    jq -r '.[] | select(.kind == "agent") | .clientId' <<<"$principals" | while IFS= read -r t; do aud_mapper "$t"; done | jq -sc .
+  else
+    aud_mapper "$AGENT_EXCHANGE_AUDIENCE" | jq -sc .
+  fi
+}
+# reconcile_mappers <mappers-endpoint> <wanted-json> <label>: create missing and fix changed
+# audience mappers (an extra config key counts as a change unless it is "false"), and delete
+# this script's audience mappers that are no longer wanted.
+reconcile_mappers() {
+  local endpoint="$1" wanted="$2" label="$3" have name current id fixed
+  have="$(kcadm get "$endpoint" -r "$realm")"
+  while IFS= read -r m <&3; do
+    name="$(jq -r .name <<<"$m")"
+    current="$(jq -c --arg n "$name" '[.[]? | select(.name == $n)][0] // empty' <<<"$have")"
+    if [ -z "$current" ]; then
+      plan_or_write "create mapper $name on $label" "$endpoint" "$m"
+    elif ! jq -e --argjson w "$m" '(.config // {}) as $c | .protocolMapper == $w.protocolMapper and
+        all($w.config | to_entries[]; $c[.key] == .value) and
+        all($c | to_entries[] | select(.key as $k | $w.config | has($k) | not); .value == "false")' <<<"$current" >/dev/null; then
+      id="$(jq -r .id <<<"$current")"
+      fixed="$(jq -c --arg id "$id" '. + {id: $id}' <<<"$m")"
+      plan_or_write "update mapper $name on $label" "$endpoint/$id" "$fixed"
+    else
+      echo "mapper $name on $label: OK"
+    fi
+  done 3< <(jq -c '.[]' <<<"$wanted")
+  while IFS= read -r stale <&3; do
+    plan_or_write "delete stale mapper $(jq -r .name <<<"$stale") on $label" "$endpoint/$(jq -r .id <<<"$stale")"
+  done 3< <(jq -c --argjson w "$wanted" --argjson t "$managed_targets" "$OURS_JQ"'
+    .[]? | select(ours($t) and ([.name] | inside([$w[].name]) | not))' <<<"$have")
+}
 
 # Read the flow before any writes. A missing execution without explicit repair approval must
 # leave the realm untouched.
@@ -157,11 +246,15 @@ fi
 # Check every agent against the existing clients before the first write, so that a refusal
 # leaves the realm untouched. The loop in (d) repeats the cheap checks.
 clients="$(kcadm get clients -r "$realm" -q first=0 -q max=10000)"
+managed_targets="$(jq -c --argjson p "$principals" --arg x "$AGENT_EXCHANGE_AUDIENCE" '
+  [.[]? | select((.description // "") | endswith("managed by keycloak-agent-clients.sh")) | .clientId]
+  + [$p[].clientId] + [$x] | unique' <<<"$clients")"
 wanted_scopes='["acr","basic","email","profile","roles","web-origins"]'
-while IFS= read -r agent; do
+while IFS= read -r agent <&3; do
   namespace="$(jq -r .namespace <<<"$agent")"
   service_account="$(jq -r .serviceAccount <<<"$agent")"
-  client_id="agent-${namespace}-${service_account}"
+  client_id="$(jq -r .clientId <<<"$agent")"
+  kind="$(jq -r .kind <<<"$agent")"
   if [ "$AGENT_CLIENT_AUTH" = kubernetes ]; then
     subject="system:serviceaccount:${namespace}:${service_account}"
   else
@@ -188,6 +281,14 @@ while IFS= read -r agent; do
       scopes="$(kcadm get "clients/$client_uuid/default-client-scopes" -r "$realm")"
       if ! jq -e --argjson wanted "$wanted_scopes" '[.[]?.name] | sort == $wanted' <<<"$scopes" >/dev/null; then
         problem="its default client scopes are $(jq -c '[.[]?.name] | sort' <<<"$scopes"), not $wanted_scopes; fix them by hand"
+      elif ! kcadm get "clients/$client_uuid/optional-client-scopes" -r "$realm" | jq -e 'length == 0' >/dev/null; then
+        # An optional scope adds its mappers to any token the client asks for, exchanges included.
+        problem="it has optional client scopes; remove them by hand"
+      else
+        # Only this script's audience mappers are allowed: any other mapper could add claims.
+        foreign="$(kcadm get "clients/$client_uuid/protocol-mappers/models" -r "$realm" \
+          | jq -r --argjson t "$managed_targets" "$OURS_JQ"'[.[]? | select(ours($t) | not) | .name] | join(" ")')"
+        [ -z "$foreign" ] || problem="it has protocol mappers this script did not set ($foreign); remove them by hand"
       fi
     fi
   fi
@@ -195,7 +296,41 @@ while IFS= read -r agent; do
     echo "refusing client $client_id: $problem. Nothing was changed." >&2
     exit 1
   fi
-done < <(jq -c '.agents[]' <<<"$inventory_json")
+done 3< <(jq -c '.[]' <<<"$principals")
+
+# Managed clients no longer in the inventory keep whatever they had. Say so; removal is by hand
+# (GUIDE section 5).
+jq -r --argjson p "$principals" '.[]? | select((.description // "") | endswith("managed by keycloak-agent-clients.sh"))
+  | select(.clientId as $c | [$p[].clientId] | index($c) | not)
+  | "WARNING: client \(.clientId) was made by this script but is not in the inventory; token exchange \(.attributes["standard.token.exchange.enabled"] // "false"). Disable or delete it by hand."' \
+  <<<"$clients" >&2
+
+if [ "$delegation" -eq 1 ]; then
+  for c in "$AGENT_EXCHANGE_AUDIENCE" "${user_clients[@]}"; do
+    jq -e --arg c "$c" 'any(.[]?; .clientId == $c)' <<<"$clients" >/dev/null \
+      || { echo "refusing delegation: client $c (AGENT_EXCHANGE_AUDIENCE or DELEGATION_USER_CLIENTS) does not exist. Nothing was changed." >&2; exit 1; }
+  done
+  existing_scope="$(kcadm get client-scopes -r "$realm" | jq -c --arg n "$delegation_scope" '[.[]? | select(.name == $n)][0] // empty')"
+  if [ -n "$existing_scope" ] && ! jq -e '(.description // "") | endswith("managed by keycloak-agent-clients.sh")' <<<"$existing_scope" >/dev/null; then
+    echo "refusing delegation: client scope $delegation_scope exists but was not created by this script. Nothing was changed." >&2
+    exit 1
+  fi
+  if [ -n "$existing_scope" ]; then
+    scope_uuid="$(jq -r .id <<<"$existing_scope")"
+    foreign="$(kcadm get "client-scopes/$scope_uuid/protocol-mappers/models" -r "$realm" \
+      | jq -r --argjson t "$managed_targets" "$OURS_JQ"'[.[]? | select(ours($t) | not) | .name] | join(" ")')"
+    [ -z "$foreign" ] || { echo "refusing delegation: client scope $delegation_scope has mappers this script did not set ($foreign). Nothing was changed." >&2; exit 1; }
+    # As a default scope it would put the broker in every token of that client, asked for or not.
+    if kcadm get realms/"$realm"/default-default-client-scopes | jq -e --arg id "$scope_uuid" 'any(.[]?; .id == $id)' >/dev/null; then
+      echo "refusing delegation: $delegation_scope is a realm default client scope. Nothing was changed." >&2; exit 1
+    fi
+    while IFS= read -r c_uuid <&3; do
+      if kcadm get "clients/$c_uuid/default-client-scopes" -r "$realm" | jq -e --arg id "$scope_uuid" 'any(.[]?; .id == $id)' >/dev/null; then
+        echo "refusing delegation: $delegation_scope is a default scope of client $(jq -r --arg u "$c_uuid" '.[] | select(.id == $u) | .clientId' <<<"$clients"). Nothing was changed." >&2; exit 1
+      fi
+    done 3< <(jq -r '.[]?.id' <<<"$clients")
+  fi
+fi
 
 # A clients-federated flow left by an earlier run, or made by hand, is bound only if it is a
 # client flow that still holds the stock client authenticators; otherwise binding it could lock
@@ -290,10 +425,11 @@ fi
 
 # (d) Reconcile one confidential, zero-grant client per inventory entry.
 clients="$(kcadm get clients -r "$realm" -q first=0 -q max=10000)"
-while IFS= read -r agent; do
+while IFS= read -r agent <&3; do
   namespace="$(jq -r .namespace <<<"$agent")"
   service_account="$(jq -r .serviceAccount <<<"$agent")"
-  client_id="agent-${namespace}-${service_account}"
+  client_id="$(jq -r .clientId <<<"$agent")"
+  kind="$(jq -r .kind <<<"$agent")"
   if [ "$AGENT_CLIENT_AUTH" = kubernetes ]; then
     subject="system:serviceaccount:${namespace}:${service_account}"
   else
@@ -308,7 +444,8 @@ while IFS= read -r agent; do
   # Attribute names from FederatedJWTClientAuthenticator (Keycloak 26.6.9):
   # JWT_CREDENTIAL_ISSUER_KEY and JWT_CREDENTIAL_SUBJECT_KEY.
   wanted_client="$(jq -nc --arg cid "$client_id" --arg alias "$idp_alias" --arg sub "$subject" \
-    --arg description "agent ${namespace}/${service_account}, managed by keycloak-agent-clients.sh" \
+    --arg description "${kind} ${namespace}/${service_account}, managed by keycloak-agent-clients.sh" \
+    --arg exchange "$exchange_enabled" --argjson mappers "$(wanted_mappers "$agent")" \
     '{clientId:$cid,description:$description,publicClient:false,protocol:"openid-connect",
       clientAuthenticatorType:"federated-jwt",fullScopeAllowed:false,
       standardFlowEnabled:false,implicitFlowEnabled:false,directAccessGrantsEnabled:false,
@@ -318,12 +455,16 @@ while IFS= read -r agent; do
       # Grants that live in attributes, not top-level fields: set off and compare them too.
       attributes:{"jwt.credential.issuer":$alias,"jwt.credential.sub":$sub,
         "oauth2.device.authorization.grant.enabled":"false","oidc.ciba.grant.enabled":"false",
-        "standard.token.exchange.enabled":"false"}}')"
+        "standard.token.exchange.enabled":$exchange,
+        "standard.token.exchange.enableRefreshRequestedTokenType":"NO",
+        "standard.token.exchange.allowTokenExpirationAfterSubjectTokenExpiration":"false"},
+      protocolMappers:$mappers}')"
   existing_client="$(jq -c --arg cid "$client_id" '[.[]? | select(.clientId == $cid)][0] // empty' <<<"$clients")"
   if [ -z "$existing_client" ]; then
     plan_or_write "create client $client_id" clients "$wanted_client"
     continue
   fi
+  wanted_client="$(jq -c 'del(.protocolMappers)' <<<"$wanted_client")"
   client_uuid="$(jq -r .id <<<"$existing_client")"
   # Never take over a client this script did not create, and never rebind one to another
   # subject: either would hand an existing client (and anything granted to it) to a different
@@ -340,7 +481,7 @@ while IFS= read -r agent; do
   # Scope mappings and default client scopes were checked before the first write; a client
   # update does not change them, so they are not in this payload.
   client_payload="$(jq -c --argjson wanted "$wanted_client" '
-    del(.defaultClientScopes, .optionalClientScopes) | .description=$wanted.description | .publicClient=$wanted.publicClient | .protocol=$wanted.protocol |
+    del(.defaultClientScopes, .optionalClientScopes, .protocolMappers) | .description=$wanted.description | .publicClient=$wanted.publicClient | .protocol=$wanted.protocol |
     .clientAuthenticatorType=$wanted.clientAuthenticatorType | .fullScopeAllowed=$wanted.fullScopeAllowed |
     .standardFlowEnabled=$wanted.standardFlowEnabled | .implicitFlowEnabled=$wanted.implicitFlowEnabled |
     .directAccessGrantsEnabled=$wanted.directAccessGrantsEnabled |
@@ -359,8 +500,44 @@ while IFS= read -r agent; do
   else
     plan_or_write "update client $client_id ($client_uuid)" "clients/$client_uuid" "$client_payload"
   fi
-done < <(jq -c '.agents[]' <<<"$inventory_json")
+  reconcile_mappers "clients/$client_uuid/protocol-mappers/models" "$(wanted_mappers "$agent")" "client $client_id"
+done 3< <(jq -c '.[]' <<<"$principals")
 
-# (e) Dry-run writes are emitted by plan_or_write and never invoke kcadm create/update.
-# (f) Output is limited to object names and ids; no credentials or kcadm configuration are read.
+# (e) Delegation: a client scope that puts the broker in a person's token audience, offered as an
+# OPTIONAL scope on the sign-in clients. It is added only when the token request asks for scope
+# agent-delegation, so ordinary sign-ins are unchanged.
+if [ "$delegation" -eq 1 ]; then
+  wanted_scope="$(jq -nc --arg n "$delegation_scope" --argjson m "$(aud_mapper "$broker_client_id" | jq -sc .)" \
+    '{name: $n, protocol: "openid-connect",
+      description: "puts the agent broker in the token audience, managed by keycloak-agent-clients.sh",
+      attributes: {"include.in.token.scope": "true", "display.on.consent.screen": "false"}, protocolMappers: $m}')"
+  scope_id="$(kcadm get client-scopes -r "$realm" | jq -r --arg n "$delegation_scope" '[.[]? | select(.name == $n) | .id][0] // empty')"
+  if [ -z "$scope_id" ]; then
+    plan_or_write "create client scope $delegation_scope" client-scopes "$wanted_scope"
+    if [ "$dry_run" -eq 0 ]; then
+      scope_id="$(kcadm get client-scopes -r "$realm" | jq -r --arg n "$delegation_scope" '[.[]? | select(.name == $n) | .id][0] // empty')"
+      [ -n "$scope_id" ] || { echo "client scope $delegation_scope was created but could not be read back" >&2; exit 1; }
+    fi
+  else
+    if ! kcadm get "client-scopes/$scope_id" -r "$realm" | jq -e --argjson w "$wanted_scope" \
+        '(.attributes // {}) as $a | all($w.attributes | to_entries[]; $a[.key] == .value)' >/dev/null; then
+      plan_or_write "update client scope $delegation_scope attributes" "client-scopes/$scope_id" \
+        "$(jq -c '{name, protocol, description, attributes}' <<<"$wanted_scope")"
+    fi
+    reconcile_mappers "client-scopes/$scope_id/protocol-mappers/models" "$(jq -c .protocolMappers <<<"$wanted_scope")" "client scope $delegation_scope"
+  fi
+  for c in "${user_clients[@]}"; do
+    c_uuid="$(jq -r --arg c "$c" '[.[]? | select(.clientId == $c) | .id][0]' <<<"$clients")"
+    if [ -n "$scope_id" ] && kcadm get "clients/$c_uuid/optional-client-scopes" -r "$realm" \
+        | jq -e --arg id "$scope_id" 'any(.[]?; .id == $id)' >/dev/null; then
+      echo "client $c: optional scope $delegation_scope OK"
+    else
+      plan_or_write "update client $c: add optional scope $delegation_scope" \
+        "clients/$c_uuid/optional-client-scopes/${scope_id:-NEW}" '{}'
+    fi
+  done
+fi
+
+# (f) Dry-run writes are emitted by plan_or_write and never invoke kcadm create/update.
+# (g) Output is limited to object names and ids; no credentials or kcadm configuration are read.
 echo "done"

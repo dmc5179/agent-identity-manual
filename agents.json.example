@@ -1,4 +1,5 @@
 {
+  "broker": {"namespace": "agent-id-test", "serviceAccount": "agent-broker"},
   "agents": [
     {"namespace": "agent-id-test", "serviceAccount": "agent-a"},
     {"namespace": "agent-id-test", "serviceAccount": "agent-b"}

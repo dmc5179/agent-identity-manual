@@ -34,11 +34,15 @@ if [ "$verb" = create ] || [ "$verb" = update ]; then
   printf '%s %s|%s\n' "$verb" "$endpoint" "$(jq -c . <<<"$payload")" >> "$log"
   exit 0
 fi
+if [ "$verb" = delete ]; then printf 'delete %s|\n' "$endpoint" >> "$log"; exit 0; fi
 [ "$verb" = get ] || exit 2
+# Like oc exec -i, swallow stdin on reads, to prove no loop depends on stdin.
+[ "${FAKE_EAT_STDIN:-0}" = 0 ] || cat >/dev/null
 case "$endpoint" in
   serverinfo)
     jq -nc --arg version "${FAKE_VERSION:-26.6.9}" --arg idps "${FAKE_IDP_TYPES:-kubernetes spiffe}" \
       '{systemInfo:{version:$version},identityProviders:[$idps | splits(" ") | {id:.}]}' ;;
+  realms/*/default-default-client-scopes) printf '%s\n' '[]' ;;
   realms/*)
     printf '%s\n' '{"clientAuthenticationFlow":"clients"}' ;;
   identity-provider/instances)
@@ -78,6 +82,24 @@ case "$endpoint" in
     else
       printf '%s\n' '[]'
     fi ;;
+  clients/*/protocol-mappers/models)
+    case "${FAKE_MAPPERS:-none}" in
+      foreign) printf '%s\n' '[{"id":"m1","name":"hardcoded-role","protocolMapper":"oidc-hardcoded-role-mapper","config":{}}]' ;;
+      stale) printf '%s\n' '[{"id":"m2","name":"aud-oc-cli","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"oc-cli"}}]' ;;
+      handaud) printf '%s\n' '[{"id":"m3","name":"aud-legacy-billing","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"legacy-billing"}}]' ;;
+      *) printf '%s\n' '[]' ;;
+    esac ;;
+  client-scopes)
+    if [ "${FAKE_SCOPE_STATE:-missing}" = default ]; then printf '%s\n' '[{"id":"cs1","name":"agent-delegation","description":"x, managed by keycloak-agent-clients.sh"}]'
+    elif [ "${FAKE_SCOPE_STATE:-missing}" = foreign ]; then printf '%s\n' '[{"id":"cs1","name":"agent-delegation","description":"made by hand"}]'
+    elif grep -q '^create client-scopes|' "$log" 2>/dev/null; then printf '%s\n' '[{"id":"cs-new","name":"agent-delegation","description":"x, managed by keycloak-agent-clients.sh"}]'
+    else printf '%s\n' '[]'; fi ;;
+  client-scopes/*/protocol-mappers/models) printf '%s\n' '[]' ;;
+  clients/agent-uuid/optional-client-scopes)
+    if [ "${FAKE_OPTIONAL:-none}" = some ]; then printf '%s\n' '[{"id":"o1","name":"offline_access"}]'; else printf '%s\n' '[]'; fi ;;
+  clients/occli-uuid/default-client-scopes)
+    if [ "${FAKE_SCOPE_STATE:-missing}" = default ]; then printf '%s\n' '[{"id":"cs1","name":"agent-delegation"}]'; else printf '%s\n' '[]'; fi ;;
+  clients/*/optional-client-scopes) printf '%s\n' '[]' ;;
   clients/*/scope-mappings)
     if [ "${FAKE_MAPPINGS:-none}" = some ]; then printf '%s\n' '{"realmMappings":[{"name":"admin"}]}'
     else printf '%s\n' '{}'; fi ;;
@@ -85,7 +107,7 @@ case "$endpoint" in
     if [ "${FAKE_SCOPES:-good}" = bad ]; then printf '%s\n' '[{"name":"roles"},{"name":"microprofile-jwt"}]'
     else jq -nc '[("web-origins","acr","roles","profile","basic","email") | {name:.}]'; fi ;;
   clients)
-    case "${FAKE_CLIENT_STATE:-missing}" in
+    { case "${FAKE_CLIENT_STATE:-missing}" in
       missing) printf '%s\n' '[]' ;;
       collision)
         jq -nc --arg sub "${FAKE_SUBJECT:?}" '[{id:"other-uuid",clientId:"other-client",attributes:{"jwt.credential.sub":$sub}}]' ;;
@@ -103,8 +125,8 @@ case "$endpoint" in
           alias=spiffe; sub="spiffe://$TRUST_DOMAIN/ns/agent-id-test/sa/agent-a"
         fi
         jq -nc --arg alias "$alias" --arg sub "$sub" \
-          '[{id:"agent-uuid",clientId:"agent-agent-id-test-agent-a",description:"agent agent-id-test/agent-a, managed by keycloak-agent-clients.sh",publicClient:false,protocol:"openid-connect",clientAuthenticatorType:"federated-jwt",fullScopeAllowed:false,standardFlowEnabled:false,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,defaultClientScopes:["web-origins","acr","roles","profile","basic","email"],attributes:{"jwt.credential.issuer":$alias,"jwt.credential.sub":$sub,"oauth2.device.authorization.grant.enabled":"false","oidc.ciba.grant.enabled":"false","standard.token.exchange.enabled":"false",unowned:"keep"}}]' ;;
-    esac ;;
+          '[{id:"agent-uuid",clientId:"agent-agent-id-test-agent-a",description:"agent agent-id-test/agent-a, managed by keycloak-agent-clients.sh",publicClient:false,protocol:"openid-connect",clientAuthenticatorType:"federated-jwt",fullScopeAllowed:false,standardFlowEnabled:false,implicitFlowEnabled:false,directAccessGrantsEnabled:false,serviceAccountsEnabled:false,defaultClientScopes:["web-origins","acr","roles","profile","basic","email"],attributes:{"jwt.credential.issuer":$alias,"jwt.credential.sub":$sub,"oauth2.device.authorization.grant.enabled":"false","oidc.ciba.grant.enabled":"false","standard.token.exchange.enabled":"false","standard.token.exchange.enableRefreshRequestedTokenType":"NO","standard.token.exchange.allowTokenExpirationAfterSubjectTokenExpiration":"false",unowned:"keep"}}]' ;;
+    esac; } | jq -c '. + [{id: "occli-uuid", clientId: "oc-cli", publicClient: true}]' ;;
   *) echo "fake kcadm: unhandled get $endpoint" >&2; exit 2 ;;
 esac
 STUB
@@ -271,6 +293,104 @@ if FAKE_IDP_TYPES=kubernetes run_script >"$TMP/out" 2>"$TMP/err"; then fail "mis
 elif expect_no_writes && grep -q 'does not offer the spiffe identity provider' "$TMP/err"; then
   ok "a Keycloak without the selected identity provider type is refused before any write"
 else fail "identity provider type preflight"; fi
+
+write_vars kubernetes
+write_broker_inventory() {
+  printf '%s\n' '{"broker":{"namespace":"agent-id-test","serviceAccount":"agent-broker"},"agents":[{"namespace":"agent-id-test","serviceAccount":"agent-a"}]}' > "$TMP/agents.json"
+}
+write_broker_inventory; reset_log
+if run_script --dry-run >"$TMP/out" 2>"$TMP/err" && expect_no_writes \
+    && grep -q 'PLAN create client broker-agent-id-test-agent-broker' "$TMP/out" \
+    && grep -q 'PLAN create client scope agent-delegation' "$TMP/out" \
+    && grep -q 'PLAN update client oc-cli: add optional scope agent-delegation' "$TMP/out"; then
+  ok "delegation dry-run plans the broker, the scope and the oc-cli optional scope with zero writes"
+else fail "delegation dry-run"; fi
+
+reset_log
+if run_script >"$TMP/out" 2>"$TMP/err" \
+    && grep '^create clients|' "$TMP/writes" | grep '"clientId":"broker-agent-id-test-agent-broker"' \
+       | grep -q '"included.client.audience":"agent-agent-id-test-agent-a"' \
+    && grep '^create clients|' "$TMP/writes" | grep '"clientId":"agent-agent-id-test-agent-a"' \
+       | grep '"standard.token.exchange.enabled":"true"' | grep -q '"included.client.audience":"oc-cli"' \
+    && grep '^create client-scopes|' "$TMP/writes" | grep -q '"included.client.audience":"broker-agent-id-test-agent-broker"' \
+    && grep -q '^update clients/occli-uuid/optional-client-scopes/cs-new|' "$TMP/writes"; then
+  ok "delegation creates the broker and agent audience mappers, turns exchange on, and offers the scope on oc-cli"
+else fail "delegation create"; fi
+
+reset_log
+if FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct run_script >"$TMP/out" 2>"$TMP/err" \
+    && grep '^update clients/agent-uuid|' "$TMP/writes" | grep -q '"standard.token.exchange.enabled":"true"' \
+    && ! grep '^update clients/agent-uuid|' "$TMP/writes" | grep -q protocolMappers \
+    && grep -q '^create clients/agent-uuid/protocol-mappers/models|.*"included.client.audience":"oc-cli"' "$TMP/writes"; then
+  ok "an existing agent gains exchange and its audience mapper through the mapper endpoint"
+else fail "delegation on an existing agent"; fi
+
+printf '%s\n' '{"broker":{"namespace":"agent-id-test","serviceAccount":"agent-a"},"agents":[{"namespace":"agent-id-test","serviceAccount":"agent-a"}]}' > "$TMP/agents.json"; reset_log
+if run_script >"$TMP/out" 2>"$TMP/err"; then fail "broker that is also an agent unexpectedly accepted"
+elif expect_no_writes && grep -q 'not also an agent' "$TMP/err"; then ok "a broker that is also an agent is rejected"
+else fail "broker-is-agent rejection"; fi
+
+write_broker_inventory; reset_log
+if (export AGENT_EXCHANGE_AUDIENCE=no-such-client; run_script) >"$TMP/out" 2>"$TMP/err"; then fail "missing exchange audience accepted"
+elif expect_no_writes && grep -q 'client no-such-client' "$TMP/err"; then ok "a missing AGENT_EXCHANGE_AUDIENCE client is refused before any write"
+else fail "missing exchange audience refusal"; fi
+
+reset_log
+if FAKE_SCOPE_STATE=foreign run_script >"$TMP/out" 2>"$TMP/err"; then fail "hand-made agent-delegation scope accepted"
+elif expect_no_writes && grep -q 'client scope agent-delegation exists but was not created' "$TMP/err"; then ok "a hand-made agent-delegation scope is refused before any write"
+else fail "foreign scope refusal"; fi
+
+write_inventory; reset_log
+if FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct FAKE_MAPPERS=foreign run_script >"$TMP/out" 2>"$TMP/err"; then fail "foreign mapper accepted"
+elif expect_no_writes && grep -q 'protocol mappers this script did not set (hardcoded-role)' "$TMP/err"; then ok "a client with a mapper this script did not set is refused before any write"
+else fail "foreign mapper refusal"; fi
+
+reset_log
+if FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct FAKE_MAPPERS=stale run_script >"$TMP/out" 2>"$TMP/err" \
+    && grep -q '^delete clients/agent-uuid/protocol-mappers/models/m2|' "$TMP/writes"; then
+  ok "an audience mapper no longer wanted is deleted"
+else fail "stale mapper delete"; fi
+
+reset_log
+if FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct FAKE_MAPPERS=handaud run_script >"$TMP/out" 2>"$TMP/err"; then fail "hand-added aud mapper accepted"
+elif expect_no_writes && grep -q 'did not set (aud-legacy-billing)' "$TMP/err"; then ok "a hand-added aud-* mapper for an unmanaged client is refused, not deleted"
+else fail "hand-added aud mapper refusal"; fi
+
+printf '%s\n' '{"broker":{"namespace":"agent-id-test","serviceAccount":"agent-broker"},"agents":[{"namespace":"agent-id-test","serviceAccount":"agent-a"},{"namespace":"agent-id-test","serviceAccount":"agent-b"}]}' > "$TMP/agents.json"; reset_log
+if FAKE_EAT_STDIN=1 FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct run_script --dry-run </dev/null >"$TMP/out" 2>"$TMP/err" \
+    && grep -q 'client agent-agent-id-test-agent-a\|PLAN update client agent-agent-id-test-agent-a' "$TMP/out" \
+    && grep -q 'PLAN create client agent-agent-id-test-agent-b' "$TMP/out" \
+    && grep -q 'PLAN update client oc-cli' "$TMP/out"; then
+  ok "every inventory entry is handled even when kcadm reads stdin (as oc exec -i does)"
+else fail "loop stdin"; fi
+
+write_inventory; reset_log
+if FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct FAKE_OPTIONAL=some run_script >"$TMP/out" 2>"$TMP/err"; then fail "optional scope accepted"
+elif expect_no_writes && grep -q 'it has optional client scopes' "$TMP/err"; then ok "a managed client with optional client scopes is refused before any write"
+else fail "optional scope refusal"; fi
+
+printf '%s\n' '{"agents":[{"namespace":"agent-id-test","serviceAccount":"agent-b"}]}' > "$TMP/agents.json"; reset_log
+if FAKE_IDP_STATE=correct FAKE_CLIENT_STATE=correct run_script --dry-run >"$TMP/out" 2>"$TMP/err" \
+    && grep -q 'WARNING: client agent-agent-id-test-agent-a was made by this script but is not in the inventory' "$TMP/err"; then
+  ok "a managed client dropped from the inventory is reported"
+else fail "orphan warning"; fi
+
+write_broker_inventory; reset_log
+if FAKE_SCOPE_STATE=default run_script >"$TMP/out" 2>"$TMP/err"; then fail "default-attached scope accepted"
+elif expect_no_writes && grep -q 'is a default scope of client oc-cli' "$TMP/err"; then ok "agent-delegation attached as a default scope is refused before any write"
+else fail "default scope refusal"; fi
+
+reset_log
+if (export DELEGATION_USER_CLIENTS=""; run_script) >"$TMP/out" 2>"$TMP/err" \
+    && ! grep -q 'optional-client-scopes' "$TMP/writes" && grep -q 'DELEGATION_USER_CLIENTS is empty' "$TMP/err"; then
+  ok "an empty DELEGATION_USER_CLIENTS attaches the scope nowhere, with a warning"
+else fail "empty DELEGATION_USER_CLIENTS"; fi
+
+reset_log
+if run_script >"$TMP/out" 2>"$TMP/err" \
+    && grep '^create clients|' "$TMP/writes" | grep -q '"standard.token.exchange.enableRefreshRequestedTokenType":"NO"'; then
+  ok "refresh-token exchange is pinned off"
+else fail "refresh pin"; fi
 
 if [ "$FAILURES" -eq 0 ]; then
   printf 'PASS: %d offline cases\n' "${#CASES[@]}"

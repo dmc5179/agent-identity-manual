@@ -382,7 +382,7 @@ snapshot first, and test console and dashboard sign-in afterward. The script sto
 when a client of the same name was made by hand, is bound to another ServiceAccount, or has role scope
 mappings or default client scopes it did not set; fix those by hand. Set `AGENT_KEYCLOAK_TOKEN=true` to
 mount a Keycloak-audience token in agents A and B (step 13 and `examples/agent-b-trace-test.yaml`).
-These clients establish the agent's identity only; token exchange is not enabled.
+Without a broker these clients establish the agent's identity only, and token exchange stays off.
 
 To check one, send the mounted token as a client assertion from inside the agent pod. Leave out
 `client_id`: Keycloak finds the client from the token's subject, and rejects a `client_id` that differs
@@ -399,9 +399,57 @@ authenticated, and the grant is off. `invalid_client` means it did not authentic
 `KEYCLOAK_ISSUER` audience gives `Invalid token audience`. Add `--cacert` with the router CA if the image does
 not trust it.
 
-A production design that acts for a user exchanges tokens at a gateway or broker. The agent never sees
-the user's token or the final token the tool receives; that pattern is not built here. To check a running
-agent, list names only, never values:
+**Acting for a person (delegation).** Add a `broker` entry to `agents.json` (see `agents.json.example`) and
+rerun the script. The broker is a ServiceAccount for the service that receives the person's request; create
+it first (`oc create sa agent-broker -n "$AGENT_NAMESPACE"`). The script then adds:
+
+- a broker client, which may exchange a person's token for one addressed to a single agent;
+- token exchange on each agent client, with `AGENT_EXCHANGE_AUDIENCE` (default `oc-cli`) as the only
+  audience it can ask for;
+- a client scope `agent-delegation`, offered as an optional scope on `DELEGATION_USER_CLIENTS`. Only a token
+  requested with `scope=agent-delegation` names the broker, so ordinary sign-ins are unchanged. The
+  application that signs the person in chooses this scope; Keycloak shows no consent screen for it.
+
+The chain has two exchanges, each authenticated by a ServiceAccount token and no secret:
+
+1. The person signs in with `scope=openid agent-delegation`. The broker exchanges that token with
+   `audience=agent-<namespace>-<sa>` and gets an intermediate token that only that agent can use.
+2. The agent exchanges the intermediate token with `audience=oc-cli`. The final token names the person
+   (`sub`, `preferred_username`) and the agent (`azp`), and the API server and the MCP gateway accept it.
+   `oc-cli` does not narrow where the token works: anything that accepts the person's own CLI token accepts
+   this one. A narrower audience needs its own client in the cluster's OIDC audiences.
+
+`./delegation-check.sh --negative` runs both exchanges, a TokenReview of the final token, and the
+cases that must fail. Expected, with claims only:
+
+```text
+intermediate token: {"preferred_username":"<person>","azp":"broker-<ns>-<sa>","aud":"agent-<ns>-agent-a",...}
+final token:        {"preferred_username":"<person>","azp":"agent-<ns>-agent-a","aud":"oc-cli",...}
+TokenReview:        {"authenticated":true,"username":"<person>","groups":["system:authenticated"],...}
+another agent exchanges the intermediate:  HTTP 403 ... Client is not within the token audience
+broker exchanges a token without agent-delegation:  HTTP 403 ... Client is not within the token audience
+broker asks for the final audience directly:  HTTP 400 ... Requested audience not available: oc-cli
+agent exchanges the person's token itself:  HTTP 403 ... Client is not within the token audience
+agent asks for another agent's audience:  HTTP 400 ... Requested audience not available: agent-...
+agent asks for a refresh token:  HTTP 400 ... requested_token_type unsupported
+```
+
+Two more lines show what Keycloak allows: the broker can address one intermediate token to several agents
+by repeating `audience`, and an agent can exchange its own final token again. Neither outlives the
+person's token. The intermediate token is limited to one agent only because the broker asks for one.
+
+The final token carries the person's username but no `groups` claim: RBAC bound to the person's user still
+applies, and RBAC granted through a group does not. Each
+token lasts no longer than the one it was exchanged from (5 minutes on a default realm). In this pattern
+the agent holds the intermediate and final tokens for one request. It never holds the person's own
+token, and no other client can use the intermediate token.
+
+To turn delegation off, remove `broker` from `agents.json` and rerun the script: the agents lose token
+exchange and their `aud-oc-cli` mappers. The script then warns about the broker client, which it no longer
+manages; delete that client and the `agent-delegation` client scope by hand (deleting the scope also
+removes it from the sign-in clients).
+
+To check a running agent, list names only, never values:
 
 ```bash
 P=$(oc get pods -n "$AGENT_NAMESPACE" -l agent-identity=true -o name | head -1)
